@@ -72,3 +72,4 @@ Thumbs.db
 *.sql.gz
 *.dump
 *.backup
+/backups/

@@ -1,9 +1,11 @@
+from collections.abc import Iterator
 from functools import lru_cache
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
 
@@ -38,3 +40,23 @@ def check_database() -> None:
             status_code=503,
             detail="Database unavailable",
         ) from exc
+
+
+@lru_cache
+def get_session_factory() -> sessionmaker[Session]:
+    """Create a reusable SQLAlchemy session factory."""
+    return sessionmaker(
+        bind=get_engine(),
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+
+def get_db_session() -> Iterator[Session]:
+    """Provide a session and close it after use."""
+    session = get_session_factory()()
+
+    try:
+        yield session
+    finally:
+        session.close()
