@@ -12,15 +12,28 @@ The goal is to help users make informed trading decisions through reliable data,
 
 **MarketLens AI does not execute live trades automatically.**
 
-**Current development status:** Phase 3 — Database Design & Persistence completed. Phase 4 — Market Data Integration is next.
+**Current development status:** Phase 4 — Market Data Integration implemented and verified for supervised, bounded historical downloads. Documentation and repository closure are in progress. Phase 5 — TradingView-Style Dashboard is next.
 
-> **Implemented vs. planned:** MarketLens AI currently has a working FastAPI backend, React/Vite frontend foundation, local PostgreSQL infrastructure, database models, Alembic migrations, SQLAlchemy repositories, idempotent candle persistence, historical candle revision tracking, market data import tracking, research-job persistence, lease management, atomic report finalization, and tested database backup/recovery procedures.
+> **Implemented:** FastAPI and React/Vite foundations, local PostgreSQL, Alembic migrations, SQLAlchemy persistence, research-job and report persistence, historical Dukascopy market data integration, candle normalization and validation, transactional ingestion, historical downloader CLI, retry handling, execution ownership, crash recovery, revision tracking, and read-only financial integrity auditing.
 >
-> External market data ingestion, trading charts, technical indicators, AI research execution, MCP tools, backtesting, and machine learning forecasting are not yet implemented.
+> **Planned:** Market data query APIs and charting, technical indicators, economic news, AI research execution, MCP tools, backtesting, and machine learning forecasting.
+
+## Implemented Market Data Capabilities
+
+- Retrieve historical XAU/USD BID candles through the Dukascopy provider adapter.
+- Support M1, M5, M15, H1, H4, and D1 timeframes.
+- Validate and normalize market data into UTC-aligned candles with exact decimal financial values.
+- Persist canonical candles, import attempts, and revision history transactionally.
+- Register durable historical operations and contiguous request windows.
+- Execute historical windows sequentially using bounded retry policies and request pacing.
+- Protect execution ownership using PostgreSQL advisory locks, lease tokens, and heartbeat supervision.
+- Reconcile abandoned attempts and resume incomplete operations without repeating committed windows.
+- Inspect operation progress and independently audit financial integrity.
+
+The implemented downloader is intended for supervised, bounded historical imports. Full ten-year provider availability, complete market coverage, and unrestricted unattended downloading have not been established.
 
 ## Planned Features
 
-- Import and store historical XAU/USD OHLC candles from a verified provider.
 - Display interactive candlesticks with multiple timeframes using TradingView Lightweight Charts.
 - Calculate deterministic technical indicators: RSI, EMA, SMA, MACD, ATR, and market-structure signals.
 - Retrieve economic news and events relevant to gold, including US CPI, NFP, and Federal Reserve announcements.
@@ -41,11 +54,13 @@ The goal is to help users make informed trading decisions through reliable data,
 | Frontend quality | ESLint, Vitest, Testing Library | Phase 2 foundation implemented |
 | Charting | TradingView Lightweight Charts | Planned — Phase 5 |
 | Backend | Python 3.12, FastAPI, Pydantic | Phase 2 foundation implemented |
-| Backend quality | Pytest, Ruff | Implemented — Phases 2–3 |
-| Database | PostgreSQL 16, Docker Compose | Implemented — Phases 2–3 |
+| Backend quality | Pytest, Ruff | Implemented — Phases 2–4 |
+| Database | PostgreSQL 16, Docker Compose | Implemented — Phases 2–4 |
 | Database access | SQLAlchemy 2.0, psycopg | Implemented — Phase 3 |
 | Database migrations | Alembic | Implemented — Phase 3 |
-| Persistence testing | PostgreSQL integration and concurrency tests | Implemented — Phase 3 |
+| Persistence testing | PostgreSQL integration and concurrency tests | Implemented — Phases 3–4 |
+| Historical market data | Dukascopy, dukascopy-python, Requests | Implemented — Phase 4 |
+| Historical execution | Python CLI, PostgreSQL advisory locks and leases | Implemented — Phase 4 |
 | Quantitative analysis | Pandas, NumPy | Planned — Phase 6 |
 | AI model integration | OpenAI API | Planned — Phase 8 |
 | AI orchestration | LangGraph | Planned — Phase 9 |
@@ -77,41 +92,42 @@ Interfaces and adapters are introduced primarily where external dependencies may
 
 The architecture prioritizes correctness, reliability, simplicity, maintainability, and controlled infrastructure costs.
 
-### Planned Market Data Flow
+### Implemented Historical Market Data Flow
 
 ```text
-External Market Data Provider
+Historical Downloader CLI
     |
     v
-Provider Adapter
+Historical Ingestion Service
+    |-- Window Planner / Retry Policy
+    |-- Execution Coordinator / Heartbeat Supervisor
+    |-- Recovery Service
+    |
+    v
+Market Data Ingestion Service
+    |
+    v
+Provider Port -> Dukascopy Adapter -> External Provider
     |
     v
 Normalization & Validation
     |
     v
-Market Data Service
+Candle Write Service / Repositories
     |
     v
-Candle Repository
-    |
-    v
-PostgreSQL
-    |
-    v
-Query Service
-    |
-    v
-FastAPI
-    |
-    v
-React Dashboard
+PostgreSQL (operations, windows, imports, candles, revisions)
 ```
 
-The database models, repositories, and candle persistence operations have been implemented in Phase 3.
+Historical execution is coordinated by a single downloader. Registration persists the operation and its window plan without fetching market data. Execution retrieves external data outside the financial write transaction, then commits normalized candles, revisions, and import progress together. A read-only audit script independently verifies committed records.
 
-External provider integration, ingestion orchestration, market data API endpoints, and frontend charting remain future work.
+### Planned Market Data Read Flow
 
-Historical market data will retain its source identity, quote type, timeframe, UTC timestamp, and quality information to support data integrity and reproducibility.
+```text
+PostgreSQL -> Query Service -> FastAPI -> React Dashboard
+```
+
+Market data query APIs and frontend charting are planned for Phase 5. Historical data preserves source identity, quote type, timeframe, UTC timestamps, and quality information for reproducible analysis.
 
 ### Planned AI Research Flow
 
@@ -190,7 +206,7 @@ The current frontend is a development connectivity interface, not the completed 
 
 ## Database & Persistence
 
-**Status:** Implemented and tested in Phase 3.
+**Status:** Implemented and tested in Phases 3–4.
 
 MarketLens AI uses PostgreSQL 16, SQLAlchemy 2.0, and Alembic to maintain structured and reliable data persistence.
 
@@ -198,7 +214,7 @@ The database layer is designed to support historical market data, ingestion trac
 
 ### Database Tables
 
-Phase 3 implemented eight application tables and the Alembic migration-tracking table.
+Phase 3 implemented eight application tables. Phase 4 added two historical execution tables, for ten application tables plus the Alembic migration-tracking table.
 
 | Table | Responsibility |
 |---|---|
@@ -207,12 +223,16 @@ Phase 3 implemented eight application tables and the Alembic migration-tracking 
 | `market_data_series` | Identifies market data by instrument, provider, feed, and quote type |
 | `market_candles` | Stores normalized historical OHLC candles |
 | `market_candle_revisions` | Tracks authorized corrections to historical candles |
-| `market_data_imports` | Tracks import status, progress, and failures |
+| `market_data_imports` | Tracks import attempts, progress, failures, and historical window associations |
+| `historical_ingestion_operations` | Stores historical request configuration, execution status, ownership, and leases |
+| `historical_ingestion_windows` | Stores contiguous historical intervals, execution progress, and retry scheduling |
 | `research_jobs` | Stores research requests, execution status, retries, and worker ownership |
 | `research_reports` | Stores research output, evidence, model metadata, and usage information |
 | `alembic_version` | Tracks applied database migrations |
 
 **Initial Alembic migration:** `e2fa48c3300a`
+
+**Phase 4 migration baseline:** `9c707c3a66dc` (use `alembic upgrade head` for the available schema).
 
 For detailed table columns, relationships, constraints, and architectural decisions, see the Phase 3 Decision Record.
 
@@ -236,7 +256,20 @@ Repeated ingestion of an identical record must not create additional canonical c
 
 Historical corrections are explicitly recorded rather than silently overwriting previous observations.
 
-The external market data ingestion connector is not yet implemented.
+The external Dukascopy adapter and historical ingestion services are implemented and have passed controlled live verification. Historical corrections require explicit authorization; the historical downloader CLI does not enable them.
+
+### Historical Operation Persistence & Recovery
+
+A historical operation stores its financial series, timeframe, requested UTC interval, window size, retry configuration, pacing, execution status, and ownership. Its windows represent ordered, non-overlapping intervals with an exclusive end boundary. Each retrieval attempt is linked to its window through the market data import record.
+
+| Lifecycle | Statuses |
+|---|---|
+| Historical operation | `pending`, `running`, `paused`, `completed`, `partial`, `failed` |
+| Historical window | `pending`, `running`, `retry_wait`, `completed`, `partial`, `failed` |
+
+PostgreSQL session-level advisory locking prevents competing historical downloaders. Execution leases and fencing tokens protect database mutations from stale executors. A heartbeat supervisor renews ownership while retrieval and execution are active. Recovery reconciles abandoned attempts using committed import and revision evidence and preserves previously completed windows.
+
+Transient failures use bounded retry and backoff. Rate-limit suspension requires manual investigation before recovery. Completed operations return their existing terminal result without new retrieval. Reimporting unchanged candles through a separate operation creates audit attempts but no additional canonical candles or revisions.
 
 ### Research Job Persistence
 
@@ -314,7 +347,9 @@ Phase 3 added PostgreSQL integration and concurrency tests covering:
 - Concurrent worker operations.
 - Atomic research report finalization.
 
-Integration tests use the separate `marketlens_test` database.
+Phase 4 extends this coverage with provider and normalization validation, historical planning, retry policy, operation/window constraints, concurrency, ownership fencing, crash recovery, CLI integration, forced process termination, and cross-table integrity tests.
+
+Integration tests use the separate `marketlens_test` database. Workload benchmarks use mocked providers and isolated test records.
 
 ### Database Backup & Recovery
 
@@ -341,6 +376,112 @@ Local backup archives are stored in the Git-ignored `backups/` directory.
 
 Automated backup scheduling, large-scale historical data restoration, and off-device disaster recovery remain future operational improvements.
 
+## Historical Downloader CLI
+
+Run these commands from `backend/` with the virtual environment active, PostgreSQL running, migrations applied, and the required market data identities registered. See the existing `scripts/register_market_data_identities.py` identity-registration utility when setting up a fresh database. Inspect its help and configuration before use.
+
+### Plan a historical request
+
+```powershell
+python -m app.cli.historical_downloader plan --timeframe H1 --start 2026-11-01 --end 2026-11-21
+```
+
+Planning does not download data or register an operation. Dates are UTC midnight boundaries; the end date is exclusive. The CLI supports M1, M5, M15, H1, H4, and D1. The default maximum request window is seven days.
+
+### Register an operation
+
+```powershell
+python -m app.cli.historical_downloader register --timeframe H1 --start 2026-11-01 --end 2026-11-21 --expected-database marketlens
+```
+
+Registration writes the operation and window plan without fetching data. Each registration creates a separate operation. Record the returned operation ID.
+
+### Inspect and execute an operation
+
+The following examples use operation ID `1`; substitute the actual registered ID. Confirm the database, request scope, backup, provider usage constraints, and absence of a competing downloader before execution.
+
+```powershell
+python -m app.cli.historical_downloader status --operation-id 1 --expected-database marketlens
+python -m app.cli.historical_downloader execute --operation-id 1 --expected-database marketlens --execute
+$LASTEXITCODE
+```
+
+Execution requires explicit authorization with `--execute`. The downloader verifies the local database identity and uses the persisted operation configuration. Default CLI retry settings are three logical attempts per window, five seconds base retry delay, and two seconds inter-window request pacing. HTTP-level retries may add network requests beyond logical attempts.
+
+| Exit code | Meaning |
+|---:|---|
+| 0 | Completed successfully |
+| 1 | Execution error, failed operation, or suspension requiring investigation |
+| 2 | CLI argument parsing error |
+| 3 | Partial completion |
+| 4 | Paused operation |
+| 130 | Interrupted execution |
+
+Inspect persisted state before resuming failed or interrupted work. Do not repeatedly restart a rate-limited or unresponsive downloader. Completed operations return their existing result without requesting data again.
+
+### List operations and audit financial records
+
+```powershell
+python -m app.cli.historical_downloader list --expected-database marketlens --limit 20
+python -m scripts.verify_historical_operation --operation-id 1
+```
+
+The verification script uses a repeatable-read, read-only PostgreSQL transaction. It checks completed operations, contiguous windows, attempt identity and counters, revision counts, current financial values, and current revision provenance. It is not a complete market-session coverage audit.
+
+### Operational boundaries
+
+- Use one supervised downloader at a time; retain a current database backup.
+- Do not enable historical corrections through the downloader CLI.
+- Investigate HTTP 429 responses and provider cooldown requirements before resuming.
+- Individual HTTP timeouts do not establish a total provider retrieval deadline.
+- Confirm bulk-download permission and actual data availability before sustained large-scale retrieval.
+- Market-session coverage, missing candle detection, and data freshness require further verification before quantitative analysis.
+- Full ten-year live downloading and unattended operation are not yet validated.
+- Review CLI persisted financial-identity preflight before supporting arbitrary externally registered operations.
+
+## Phase 4 Verification & Performance Baseline
+
+### Automated verification
+
+Final backend regression (December 2026): **1,577 passed, 2 skipped, 1 warning in 57.48 seconds**. Ruff passed and all 91 files were formatted. The two skipped tests are opt-in workload benchmarks that passed separately. The existing Starlette TestClient/httpx deprecation warning is deferred to dependency maintenance.
+
+### Synthetic workload benchmarks
+
+| Workload | Result | Execution time | Throughput |
+|---|---|---:|---:|
+| Dense seven-day M1 batch | 10,080 candles and 10,080 revisions | 30.53 s | 330.16 candles/s |
+| Ten-year sparse orchestration | 522 windows, 522 candles, 522 revisions | 53.96 s | 9.67 windows/s |
+
+Ten-year plan registration took 0.11 seconds. Both workload tests passed in 86.34 seconds overall. These are local synthetic benchmarks, not live download speed or proof of performance with millions of persisted candles. The dense workload includes synthetic weekend timestamps; the sparse workload uses one candle per window.
+
+To repeat these opt-in tests from `backend/`:
+
+```powershell
+$env:MARKETLENS_RUN_WORKLOAD_TESTS = "1"
+python -m pytest tests/integration/test_historical_downloader_cli_integration.py -k "dense_m1_workload or ten_year_orchestration" -q -s
+Remove-Item Env:MARKETLENS_RUN_WORKLOAD_TESTS
+```
+
+### Controlled live verification
+
+Two supervised XAU/USD H1 BID operations covered November 1–21, 2026 (exclusive end, UTC), with three windows each. Both completed successfully with exit code 0.
+
+| Metric | Initial operation (1) | Reimport (2) |
+|---|---:|---:|
+| Received | 345 | 345 |
+| Inserted | 322 | 0 |
+| Duplicates | 23 | 345 |
+| Corrections | 0 | 0 |
+| Invalid | 0 | 0 |
+| Completed windows | 3 | 3 |
+| Import attempts | 3 | 3 |
+| Canonical candles in range | 345 | 345 |
+| Revisions in range | 345 | 345 |
+
+The initial operation recognized 23 previously persisted candles. Re-executing operation 1 returned its terminal result without reported provider activity or changes to audited counts. The separate reimport recognized all 345 candles as duplicates. Independent audits found zero missing current revisions, value mismatches, provenance mismatches, or incomplete candles in the tested interval.
+
+These results establish internal financial consistency and idempotency for the tested dataset. They do not establish complete historical market coverage or unrestricted provider availability.
+
 ## Design Principles
 
 1. Build a reliable **localhost-only**, single-user application instead of introducing unnecessary distributed infrastructure.
@@ -350,7 +491,7 @@ Automated backup scheduling, large-scale historical data restoration, and off-de
 5. Make imports idempotent and historical analyses reproducible.
 6. Recover research jobs safely after worker failure while enforcing retry and cost limits.
 7. Keep database transactions short and preserve atomicity.
-8. Use PostgreSQL as the authoritative source for research-job lease expiration.
+8. Use PostgreSQL as the authoritative source for research-job and historical execution lease expiration.
 9. Store secrets in local environment variables, never in committed source code.
 10. Prefer maintainability, observability, and risk-based testing over premature complexity.
 11. Keep MCP research tools read-only by default.
@@ -465,7 +606,7 @@ Available development endpoints:
 | `http://127.0.0.1:8000/health/db` | PostgreSQL connectivity |
 | `http://127.0.0.1:8000/docs` | FastAPI interactive API documentation |
 
-Database persistence services are implemented but are not yet exposed as complete trading or research APIs.
+Database persistence and historical downloader services are implemented. Market data query APIs and complete trading and research APIs remain planned.
 
 ### 6. Start the React Frontend
 
@@ -595,6 +736,10 @@ marketlens-ai/
 │   │   ├── core/
 │   │   │   ├── config.py
 │   │   │   └── database.py
+│   │   ├── cli/
+│   │   │   └── historical_downloader.py
+│   │   ├── market_data/
+│   │   │   └── adapters/
 │   │   ├── models/
 │   │   ├── repositories/
 │   │   ├── services/
@@ -602,8 +747,12 @@ marketlens-ai/
 │   │
 │   ├── alembic/
 │   │   └── versions/
+│   ├── scripts/
+│   │   ├── register_market_data_identities.py
+│   │   └── verify_historical_operation.py
 │   ├── tests/
-│   │   └── integration/
+│   │   ├── integration/
+│   │   └── unit/
 │   ├── pyproject.toml
 │   └── alembic.ini
 │
@@ -646,8 +795,8 @@ The roadmap provides the development baseline. Implementation details may be ref
 | 01 | Requirements & System Design | Define functionality, architecture, module responsibilities, data flows, functional and non-functional requirements, and acceptance criteria. | Completed |
 | 02 | Project Setup & Development Environment | Establish Git, FastAPI, React, TypeScript, Docker, local PostgreSQL, environment configuration, linting, and automated testing. | Completed |
 | 03 | Database Design & Persistence | Implement database schema, relationships, constraints, indexes, SQLAlchemy repositories, Alembic migrations, research-job persistence, and backup/recovery procedures. | Completed |
-| 04 | Market Data Integration | Integrate free historical XAU/USD data; validate and normalize candles; handle provider failures and persist reliable data. | Next |
-| 05 | TradingView-Style Dashboard | Build interactive gold candlesticks, timeframes, market overview, chart navigation, and freshness indicators. | Planned |
+| 04 | Market Data Integration | Integrate historical XAU/USD data, normalization, persistence, durable historical execution, recovery, and controlled live verification. | Implemented; closure in progress |
+| 05 | TradingView-Style Dashboard | Build market data query APIs, interactive gold candlesticks, timeframes, market overview, chart navigation, and freshness indicators. | Next |
 | 06 | Technical Analysis Engine | Implement deterministic RSI, EMA, SMA, MACD, ATR, trend analysis, and support/resistance. | Planned |
 | 07 | Economic News & Market Context | Integrate gold-related news, US CPI, NFP, Federal Reserve events, and macroeconomic context. | Planned |
 | 08 | AI Research Foundation | Integrate the OpenAI API, structured outputs, schemas, prompts, evidence handling, validation, and errors. | Planned |
@@ -690,7 +839,8 @@ The README is updated after each completed phase to describe **what actually exi
 - MCP tools will initially be read-only.
 - AI research must rely on evidence and disclose insufficient or stale market data.
 - Deterministic calculations must be performed in tested application code.
-- Worker ownership and research report publication must use the established transaction and lease rules.
+- Worker ownership, historical execution, and research report publication must use the established transaction and lease rules.
+- Historical downloads remain supervised and bounded until provider usage, total retrieval deadlines, cooldown behavior, and coverage requirements are resolved.
 
 ## Architecture Documentation
 
@@ -700,7 +850,7 @@ The following documents preserve the technical decisions and implementation cont
 - [Phase 2 — Project Setup Decision Record](docs/phase2-decision-record.md)
 - [Phase 3 — Database Design & Persistence Decision Record](docs/phase3-decision-record.md)
 
-Each record documents the architecture, implementation decisions, verification results, constraints, and next-phase handoff.
+Each record documents the architecture, implementation decisions, verification results, constraints, and next-phase handoff. The Phase 4 Decision Record will be finalized after repository closure.
 
 For detailed database table names, columns, foreign keys, transaction rules, research-job lifecycle behavior, and backup validation, refer to the Phase 3 Decision Record and the applied Alembic migration.
 

@@ -28,6 +28,39 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    # Maximum connection time for a Dukascopy HTTP request.
+    dukascopy_connect_timeout_seconds: float = Field(
+        default=5.0,
+        gt=0,
+    )
+
+    # Maximum permitted inactivity while reading a response.
+    dukascopy_read_timeout_seconds: float = Field(
+        default=30.0,
+        gt=0,
+    )
+
+    # Limit automatic HTTP retries to prevent excessive retry attempts.
+    dukascopy_http_retries: int = Field(
+        default=2,
+        ge=0,
+        le=5,
+    )
+
+    # Control exponential backoff between eligible HTTP retries.
+    dukascopy_retry_backoff_factor: float = Field(
+        default=1.0,
+        ge=0,
+        allow_inf_nan=False,
+    )
+
+    # Restrict historical requests to manageable date windows.
+    dukascopy_max_request_days: int = Field(
+        default=7,
+        ge=1,
+        le=7,
+    )
+
 
 @lru_cache
 def get_settings() -> Settings:
