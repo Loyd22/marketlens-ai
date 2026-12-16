@@ -12,11 +12,78 @@ The goal is to help users make informed trading decisions through reliable data,
 
 **MarketLens AI does not execute live trades automatically.**
 
-**Current development status:** Phase 4 — Market Data Integration implemented and verified for supervised, bounded historical downloads. Documentation and repository closure are in progress. Phase 5 — TradingView-Style Dashboard is next.
+**Current development status:** Phase 5 — TradingView-Style Dashboard implemented; final documentation, regression verification, and phase handoff are in progress. Phase 6 — Technical Analysis Engine is next after closure.
 
-> **Implemented:** FastAPI and React/Vite foundations, local PostgreSQL, Alembic migrations, SQLAlchemy persistence, research-job and report persistence, historical Dukascopy market data integration, candle normalization and validation, transactional ingestion, historical downloader CLI, retry handling, execution ownership, crash recovery, revision tracking, and read-only financial integrity auditing.
+> **Implemented:** FastAPI and React/Vite foundations; local PostgreSQL and Alembic; historical Dukascopy ingestion, normalization, transactional persistence, revisions, idempotency, downloader CLI, leases, recovery, and auditing; read-only market-data query APIs; TradingView Lightweight Charts; timeframes and older-candle pagination; one-command local startup; dashboard historical refresh registration, dedicated worker, progress monitoring and active-operation lookup; market-data status, estimated freshness, and error/retry UX.
 >
-> **Planned:** Market data query APIs and charting, technical indicators, economic news, AI research execution, MCP tools, backtesting, and machine learning forecasting.
+> **Planned:** Deterministic technical indicators, economic news, LLM-backed research, LangGraph orchestration, MCP research tools, strategy backtesting, ML forecasting, and integrated research reporting.
+
+## Trading Research Dashboard — Phase 5
+
+The local React research terminal reads historical XAU/USD candles from PostgreSQL. It is a research interface, **not a live quotation terminal or automatic trading system**.
+
+### Implemented Dashboard Capabilities
+
+- Interactive TradingView Lightweight Charts candlesticks with M1, M5, M15, H1, H4, and D1 selectors.
+- Financial-series identity selection (instrument, source, feed, and quote type).
+- Read-only FastAPI candle queries, latest-candle navigation, and incremental older-history pagination.
+- A historical refresh panel with bounded UTC date-range requests (inclusive start; exclusive end; up to seven calendar days per dashboard request).
+- Persistent operation registration and status polling, a separate local download worker, and an API to discover active operations after page reload.
+- Conflict protection against overlapping active registrations; deliberate reimports still use the established idempotent ingestion behavior.
+- **Update Historical Data** to register a download and **Refresh Chart** to reload already-stored candles without contacting Dukascopy.
+- Metadata for the latest stored complete candle, unverified coverage, estimated freshness, and regular market-session status.
+- Loading, empty-data, error, retry, and responsive-layout states.
+
+### Market Data Read Flow
+
+```text
+React Markets Workspace
+    -> FastAPI GET /api/v1/market-data/series or /candles
+    -> MarketDataQueryService -> Read-only repositories
+    -> PostgreSQL canonical candles
+    -> Validated API response (decimal prices serialized as strings)
+    -> Display-only conversion -> TradingView Lightweight Charts
+```
+
+Prices remain decimal-safe in persistence and API responses; conversion to JavaScript numbers occurs only at the visualization boundary. The API identifies the source and quote type for every financial series.
+
+### Historical Refresh Flow
+
+```text
+Update Historical Data (React)
+    -> POST /api/v1/market-data/ingestion-operations
+    -> Validate and persist pending operation in PostgreSQL
+    -> Separate historical refresh worker polls pending work
+    -> Existing Phase 4 coordinator, ingestion service, Dukascopy adapter
+    -> Normalize, validate, and persist candles and progress atomically
+    -> React polls GET /ingestion-operations/{operation_id}
+    -> Completed operation triggers a fresh candle query
+    -> Chart displays stored candles
+```
+
+The API does not perform a provider download within the HTTP request. The worker only processes jobs while its local process is running. An active-operation discovery endpoint (`GET /api/v1/market-data/ingestion-operations/active`) supports browser reload recovery. Pending, running, and paused operations are stored in PostgreSQL; restoration is based on persisted state rather than browser storage.
+
+### Dashboard Actions
+
+| Action | Behavior |
+|---|---|
+| **Update Historical Data** | Register a bounded historical download for the selected series/timeframe and UTC interval. |
+| **Refresh Chart** | Reload already-stored candles from PostgreSQL; does **not** register a new download. |
+| **Retry Operation Check** | Retry discovery/status lookup after a connectivity or validation issue. |
+| **New Refresh** | Reset a finished operation's UI so another range can be requested. |
+| **Timeframe / Series Selection** | Query a different stored financial series or candle timeframe. |
+| **Older History** | Load older stored candles with exclusive pagination. |
+| **Latest Candles** | Navigate back to the newest loaded chart records. |
+
+### Freshness, Coverage, and Limitations
+
+- The latest stored candle is the most recent complete record **in the database**, not necessarily the latest provider candle.
+- Estimated freshness uses timeframe-dependent tolerances and regular Dukascopy gold-session assumptions. The displayed session status and age classification are distinct.
+- Daily-candle freshness, exceptional trading holidays, ad hoc market closures, and verified provider delays are **not** fully modeled.
+- Coverage is explicitly **unverified**: a recent candle does not prove every expected trading interval exists.
+- Market data is historical/delayed; this phase does not implement continuous scheduled downloads, a real-time broker feed, or live execution.
+- A stopped local worker cannot process newly registered downloads until restarted; provider failures and rate limits require investigation.
+- Full multi-year or ten-year data availability and long-running unattended backfills have not been established. Use the Phase 4 planner/CLI for larger supervised historical plans.
 
 ## Implemented Market Data Capabilities
 
@@ -30,19 +97,18 @@ The goal is to help users make informed trading decisions through reliable data,
 - Reconcile abandoned attempts and resume incomplete operations without repeating committed windows.
 - Inspect operation progress and independently audit financial integrity.
 
-The implemented downloader is intended for supervised, bounded historical imports. Full ten-year provider availability, complete market coverage, and unrestricted unattended downloading have not been established.
+The historical downloader supports supervised, bounded imports; Phase 5 adds a separate local worker for dashboard-registered operations. Full ten-year provider availability, complete coverage, and unrestricted unattended downloading have not been established.
 
 ## Planned Features
 
-- Display interactive candlesticks with multiple timeframes using TradingView Lightweight Charts.
 - Calculate deterministic technical indicators: RSI, EMA, SMA, MACD, ATR, and market-structure signals.
 - Retrieve economic news and events relevant to gold, including US CPI, NFP, and Federal Reserve announcements.
 - Orchestrate structured, evidence-backed research with LangGraph and the OpenAI API.
 - Expose approved, read-only research capabilities through MCP.
-- Persist AI research jobs, reports, execution status, and relevant diagnostic information.
+- Execute AI research jobs and generate validated research reports (the persistence foundation already exists).
 - Backtest trading strategies using reproducible historical data and realistic execution assumptions.
 - Experiment with ML price forecasts using chronological validation and baseline comparisons.
-- Detect stale, incomplete, missing, or invalid market data.
+- Independently audit market-session coverage, missing candles, provider freshness, and exceptional closures; the dashboard currently provides a limited freshness estimate.
 
 **Future enhancement:** Optional real-time broker data, potentially through MetaTrader 5. Automated live trading remains outside the project scope.
 
@@ -50,17 +116,19 @@ The implemented downloader is intended for supervised, bounded historical import
 
 | Layer | Technology | State |
 |---|---|---|
-| Frontend | React, TypeScript, Vite | Phase 2 foundation implemented |
-| Frontend quality | ESLint, Vitest, Testing Library | Phase 2 foundation implemented |
-| Charting | TradingView Lightweight Charts | Planned — Phase 5 |
+| Frontend | React, TypeScript, Vite | Implemented — trading terminal (Phase 5) |
+| Frontend quality | ESLint, Vitest, Testing Library | Tooling installed; Phase 5 lint/build and manual UI verification |
+| Charting | TradingView Lightweight Charts | Implemented — Phase 5 |
 | Backend | Python 3.12, FastAPI, Pydantic | Phase 2 foundation implemented |
-| Backend quality | Pytest, Ruff | Implemented — Phases 2–4 |
+| Backend quality | Pytest, Ruff | Implemented — regression testing across Phases 2–5 |
 | Database | PostgreSQL 16, Docker Compose | Implemented — Phases 2–4 |
 | Database access | SQLAlchemy 2.0, psycopg | Implemented — Phase 3 |
 | Database migrations | Alembic | Implemented — Phase 3 |
 | Persistence testing | PostgreSQL integration and concurrency tests | Implemented — Phases 3–4 |
 | Historical market data | Dukascopy, dukascopy-python, Requests | Implemented — Phase 4 |
-| Historical execution | Python CLI, PostgreSQL advisory locks and leases | Implemented — Phase 4 |
+| Historical execution | Python CLI, PostgreSQL advisory locks and leases, background refresh worker | Implemented — Phases 4–5 |
+| Market-data API | Read-only FastAPI /series and /candles endpoints | Implemented — Phase 5 |
+| Dashboard refresh | Registration/status endpoints and polling | Implemented — Phase 5 |
 | Quantitative analysis | Pandas, NumPy | Planned — Phase 6 |
 | AI model integration | OpenAI API | Planned — Phase 8 |
 | AI orchestration | LangGraph | Planned — Phase 9 |
@@ -79,7 +147,7 @@ The application is developed as one backend codebase, with modules organized by 
 
 Interfaces and adapters are introduced primarily where external dependencies may change, particularly historical market data providers.
 
-### Planned Domain Modules
+### Domain Modules (Implemented and Planned)
 
 - Market Data
 - Technical Analysis
@@ -121,13 +189,13 @@ PostgreSQL (operations, windows, imports, candles, revisions)
 
 Historical execution is coordinated by a single downloader. Registration persists the operation and its window plan without fetching market data. Execution retrieves external data outside the financial write transaction, then commits normalized candles, revisions, and import progress together. A read-only audit script independently verifies committed records.
 
-### Planned Market Data Read Flow
+### Implemented Market Data Read Flow
 
 ```text
-PostgreSQL -> Query Service -> FastAPI -> React Dashboard
+PostgreSQL -> MarketDataQueryService -> FastAPI /series and /candles -> React -> TradingView chart
 ```
 
-Market data query APIs and frontend charting are planned for Phase 5. Historical data preserves source identity, quote type, timeframe, UTC timestamps, and quality information for reproducible analysis.
+The read-only query endpoints preserve source identity, quote type, timeframe, UTC timestamps, validated decimal values, and quality metadata. Chart navigation requests older candle pages without changing stored data.
 
 ### Planned AI Research Flow
 
@@ -167,42 +235,26 @@ React Polls Job Status / Results
 
 Phase 3 implemented the persistence foundation for research jobs and reports, including atomic claiming, worker lease ownership, recovery, and report finalization.
 
-The actual background worker execution loop, LangGraph workflow, AI model integration, and frontend research interface remain planned.
+The AI research-job worker execution loop, LangGraph workflow, AI model integration, and frontend AI research interface remain planned. The historical download worker is a separate, implemented service.
 
 The OpenAI model will interpret verified evidence rather than act as the authoritative calculator for market prices, indicators, or trading performance.
 
-### Current Application Connectivity Flow
+### Current Application Connectivity and Dashboard Flow
 
 ```text
-React (localhost:5173)
-    |
-    v
-HTTP GET /health/db
-    |
-    v
-FastAPI (127.0.0.1:8000)
-    |
-    v
-SQLAlchemy + psycopg
-    |
-    v
-PostgreSQL (127.0.0.1:5435)
-    |
-    v
-SELECT 1
-    |
-    v
-JSON Health Status
-    |
-    v
-React Connectivity Screen
+React Markets Workspace (127.0.0.1:5173)
+    -> FastAPI (127.0.0.1:8000)
+        -> GET /health and /health/db (process/DB checks)
+        -> GET /api/v1/market-data/series
+        -> GET /api/v1/market-data/candles
+        -> Historical refresh registration and operation-status API
+    -> SQLAlchemy / psycopg -> PostgreSQL (127.0.0.1:5435)
+
+Separate local historical worker -> PostgreSQL pending operations
+    -> Phase 4 historical ingestion -> Dukascopy -> PostgreSQL candles
 ```
 
-`GET /health` verifies that the API responds.
-
-`GET /health/db` verifies database connectivity and reports a failure when PostgreSQL is unavailable.
-
-The current frontend is a development connectivity interface, not the completed trading dashboard.
+`GET /health` checks the API process; `GET /health/db` checks database connectivity. The current React frontend is the historical research dashboard, not the original development connectivity screen.
 
 ## Database & Persistence
 
@@ -302,7 +354,7 @@ PostgreSQL row-level locking prevents competing workers from claiming the same e
 
 Research-job lease operations use PostgreSQL's `clock_timestamp()` to avoid inconsistencies between worker system clocks.
 
-The queue persistence foundation is implemented, but actual background worker scheduling and execution remain future development work.
+The **research-job** queue persistence foundation is implemented, but the AI research-job worker and LangGraph execution remain future work. The separate **historical market-data refresh worker** is implemented in Phase 5.
 
 ### Research Report Persistence
 
@@ -435,7 +487,7 @@ The verification script uses a repeatable-read, read-only PostgreSQL transaction
 - Investigate HTTP 429 responses and provider cooldown requirements before resuming.
 - Individual HTTP timeouts do not establish a total provider retrieval deadline.
 - Confirm bulk-download permission and actual data availability before sustained large-scale retrieval.
-- Market-session coverage, missing candle detection, and data freshness require further verification before quantitative analysis.
+- The Phase 5 dashboard offers an estimated freshness status, but verified market-session coverage, missing-candle detection, and provider-specific freshness still require further validation before quantitative analysis.
 - Full ten-year live downloading and unattended operation are not yet validated.
 - Review CLI persisted financial-identity preflight before supporting arbitrary externally registered operations.
 
@@ -481,6 +533,14 @@ Two supervised XAU/USD H1 BID operations covered November 1–21, 2026 (exclusiv
 The initial operation recognized 23 previously persisted candles. Re-executing operation 1 returned its terminal result without reported provider activity or changes to audited counts. The separate reimport recognized all 345 candles as duplicates. Independent audits found zero missing current revisions, value mismatches, provenance mismatches, or incomplete candles in the tested interval.
 
 These results establish internal financial consistency and idempotency for the tested dataset. They do not establish complete historical market coverage or unrestricted provider availability.
+
+## Phase 5 Verification Notes
+
+Phase 5 adds market-data read APIs, a frontend chart, historical refresh orchestration, and dashboard reliability work. Verified during development were local startup of FastAPI/Vite/worker, controlled ingestion operations, a PostgreSQL series/timeframe count query, and a uniqueness query returning **zero duplicate candle identities**. The observed H1 database count was **733 candles** on December 16, 2026; this is a point-in-time observation, not the expected steady-state coverage.
+
+The initial `/ingestion-operations/active` route was shadowed by `/{operation_id}`; moving the static `/active` declaration before the dynamic route resolved the reported integer-path parsing error. Preserve a targeted route-order regression test when closing the phase.
+
+A final full Phase 5 backend test count, frontend lint/build output, and complete one-click/browser-restoration acceptance results have not been included in this document unless separately captured in the final decision record. Do **not** extrapolate the Phase 4 test count as proof of Phase 5 completion.
 
 ## Design Principles
 
@@ -590,53 +650,65 @@ Database migrations must be applied before using persistence operations that dep
 
 **Safety:** Back up existing application data before applying potentially destructive migrations.
 
-### 5. Run the FastAPI Server
+### 5. Start the Application (Recommended)
 
-From `backend/`:
+After installing the backend and frontend dependencies, applying migrations, and configuring `.env` and `frontend/.env.local`, use the one-command startup script from the **project root**:
+
+```powershell
+.\scripts\start-marketlens.ps1
+```
+
+The script starts the existing PostgreSQL Compose service and opens **three Windows PowerShell processes** for FastAPI, the historical refresh worker, and React/Vite. It does not install a Windows background service, apply database migrations, or schedule downloads.
+
+| Service | Local address / command |
+|---|---|
+| PostgreSQL | `127.0.0.1:5435` (Docker Compose) |
+| FastAPI | `http://127.0.0.1:8000` |
+| API docs | `http://127.0.0.1:8000/docs` |
+| React dashboard | `http://127.0.0.1:5173` |
+| Historical worker | `python -m app.cli.historical_refresh_worker --poll-seconds 10` |
+
+Inspect each terminal window for errors. Stop the three processes with `Ctrl+C` when finished. You may leave PostgreSQL running or use `docker compose stop` from the project root.
+
+If PowerShell blocks the script for policy reasons, invoke it for that run without changing your persistent user policy:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-marketlens.ps1
+```
+
+### 6. Manual Startup (Alternative)
+
+When debugging individual services, run the following in **three separate terminals**, with PostgreSQL already started.
+
+FastAPI (from `backend/`):
 
 ```powershell
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Available development endpoints:
-
-| Endpoint | Purpose |
-|---|---|
-| `http://127.0.0.1:8000/health` | API process health |
-| `http://127.0.0.1:8000/health/db` | PostgreSQL connectivity |
-| `http://127.0.0.1:8000/docs` | FastAPI interactive API documentation |
-
-Database persistence and historical downloader services are implemented. Market data query APIs and complete trading and research APIs remain planned.
-
-### 6. Start the React Frontend
-
-Open another PowerShell terminal:
+Historical worker (from `backend/`):
 
 ```powershell
-cd frontend
-
-npm ci
-
-Copy-Item .env.example .env.local
-
-npm run dev
+python -m app.cli.historical_refresh_worker --poll-seconds 10
 ```
 
-Example frontend configuration:
+React/Vite (from `frontend/`):
+
+```powershell
+npm ci
+Copy-Item .env.example .env.local  # Only when .env.local does not already exist
+npm run dev -- --host 127.0.0.1
+```
+
+Example `frontend/.env.local` setting:
 
 ```dotenv
 VITE_API_BASE_URL=http://127.0.0.1:8000
 ```
 
-Open:
+The current frontend is a TradingView-style historical research terminal. The API exposes health checks, read-only market-data queries, and historical refresh operation endpoints. Technical analysis and AI research execution remain planned.
 
-`http://localhost:5173`
-
-The current interface is a development connectivity screen.
-
-The planned TradingView-style trading dashboard will be implemented in Phase 5.
-
-**Security note:** Vite variables prefixed with `VITE_` are exposed to the browser. Never store secrets, database passwords, or private API keys in frontend environment variables.
+**Security:** `VITE_` variables are embedded into browser code. Never put private API keys, database credentials, or other secrets in frontend environment variables.
 
 ### 7. Run Backend Quality Checks
 
@@ -660,11 +732,10 @@ From `frontend/`:
 
 ```powershell
 npm run lint
-npm run test
 npm run build
 ```
 
-These checks validate frontend linting, automated tests, and production-build compatibility.
+These are the Phase 5 frontend acceptance commands. Vitest/Testing Library remain available for future automated frontend regression coverage; browser/manual verification is also required for chart interactions and worker-driven refresh.
 
 ### 9. Database Backup
 
@@ -696,7 +767,7 @@ The backup directory is excluded from Git.
 
 ### 10. Stop Local Services
 
-Stop FastAPI and Vite development servers using `Ctrl + C`.
+Stop FastAPI, Vite, and the historical refresh worker in their respective terminals using `Ctrl + C`.
 
 From the project root:
 
@@ -720,69 +791,52 @@ docker compose up -d
 
 ## Project Structure
 
-MarketLens AI uses a modular backend architecture with separate persistence models, repositories, services, tests, and migration infrastructure.
-
-The following is a high-level representation of the implemented and planned structure, not an exhaustive file inventory.
+The following illustrates the principal modules and Phase 5 additions, not every repository file:
 
 ```text
 marketlens-ai/
-├── .github/
-│   └── workflows/
-│
 ├── backend/
 │   ├── app/
 │   │   ├── api/
-│   │   │   └── health_routes.py
-│   │   ├── core/
-│   │   │   ├── config.py
-│   │   │   └── database.py
+│   │   │   ├── health_routes.py
+│   │   │   ├── market_data_routes.py
+│   │   │   └── historical_operation_routes.py
 │   │   ├── cli/
-│   │   │   └── historical_downloader.py
-│   │   ├── market_data/
-│   │   │   └── adapters/
-│   │   ├── models/
-│   │   ├── repositories/
-│   │   ├── services/
+│   │   │   ├── historical_downloader.py
+│   │   │   └── historical_refresh_worker.py
+│   │   ├── core/                # Configuration and database sessions
+│   │   ├── market_data/         # Domain contracts and provider adapters
+│   │   ├── models/              # SQLAlchemy persistence models
+│   │   ├── repositories/        # Database query and write boundaries
+│   │   ├── services/            # Ingestion, refresh, and query logic
 │   │   └── main.py
-│   │
-│   ├── alembic/
-│   │   └── versions/
-│   ├── scripts/
-│   │   ├── register_market_data_identities.py
-│   │   └── verify_historical_operation.py
-│   ├── tests/
-│   │   ├── integration/
-│   │   └── unit/
+│   ├── alembic/                 # Database migrations
+│   ├── scripts/                 # Identity registration and audit utilities
+│   ├── tests/                   # Unit and PostgreSQL integration tests
 │   ├── pyproject.toml
 │   └── alembic.ini
-│
 ├── frontend/
 │   ├── src/
-│   │   ├── services/
-│   │   │   └── healthApi.ts
-│   │   ├── test/
-│   │   │   └── setup.ts
-│   │   ├── App.test.tsx
-│   │   └── App.tsx
-│   ├── package.json
-│   ├── package-lock.json
-│   └── vite.config.ts
-│
-├── docs/
-│   ├── phase-1-architecture-decisions.md
-│   ├── phase2-decision-record.md
-│   └── phase3-decision-record.md
-│
-├── backups/                 # Local only; excluded from Git
-├── compose.yaml
+│   │   ├── components/
+│   │   │   ├── charts/           # CandlestickChart
+│   │   │   └── market/           # HistoricalRefreshPanel, MarketDataStatus
+│   │   ├── services/            # Market data and historical refresh API clients
+│   │   ├── types/               # Financial data contracts
+│   │   ├── utils/               # Chart conversion and freshness estimates
+│   │   ├── App.tsx
+│   │   └── App.css
+│   └── package.json
+├── scripts/
+│   └── start-marketlens.ps1     # Windows local development launcher
+├── docs/                        # Phase decision records
+├── backups/                     # Local only, Git-ignored
+├── compose.yaml                 # Local PostgreSQL service
 ├── .env.example
 ├── .gitignore
 └── README.md
 ```
 
-New modules and supporting files will be introduced as their development phases require them.
-
-Local `.env` files, Python virtual environments, `node_modules`, and database archives are not committed to Git.
+Local `.env` files, Python virtual environments, `node_modules`, and backup archives must remain outside version control.
 
 ## Development Roadmap
 
@@ -795,9 +849,9 @@ The roadmap provides the development baseline. Implementation details may be ref
 | 01 | Requirements & System Design | Define functionality, architecture, module responsibilities, data flows, functional and non-functional requirements, and acceptance criteria. | Completed |
 | 02 | Project Setup & Development Environment | Establish Git, FastAPI, React, TypeScript, Docker, local PostgreSQL, environment configuration, linting, and automated testing. | Completed |
 | 03 | Database Design & Persistence | Implement database schema, relationships, constraints, indexes, SQLAlchemy repositories, Alembic migrations, research-job persistence, and backup/recovery procedures. | Completed |
-| 04 | Market Data Integration | Integrate historical XAU/USD data, normalization, persistence, durable historical execution, recovery, and controlled live verification. | Implemented; closure in progress |
-| 05 | TradingView-Style Dashboard | Build market data query APIs, interactive gold candlesticks, timeframes, market overview, chart navigation, and freshness indicators. | Next |
-| 06 | Technical Analysis Engine | Implement deterministic RSI, EMA, SMA, MACD, ATR, trend analysis, and support/resistance. | Planned |
+| 04 | Market Data Integration | Integrate historical XAU/USD data, normalization, persistence, durable historical execution, recovery, and controlled live verification. | Completed |
+| 05 | TradingView-Style Dashboard | Build market-data query APIs, candlesticks, timeframes, pagination, worker-based refresh, freshness estimates, and dashboard recovery. | Implemented; final closure in progress |
+| 06 | Technical Analysis Engine | Implement deterministic RSI, EMA, SMA, MACD, ATR, trend analysis, and support/resistance. | Next |
 | 07 | Economic News & Market Context | Integrate gold-related news, US CPI, NFP, Federal Reserve events, and macroeconomic context. | Planned |
 | 08 | AI Research Foundation | Integrate the OpenAI API, structured outputs, schemas, prompts, evidence handling, validation, and errors. | Planned |
 | 09 | LangGraph Research Workflow | Implement stateful nodes, edges, tools, checkpointing, background workers, retries, and recovery. | Planned |
@@ -840,7 +894,8 @@ The README is updated after each completed phase to describe **what actually exi
 - AI research must rely on evidence and disclose insufficient or stale market data.
 - Deterministic calculations must be performed in tested application code.
 - Worker ownership, historical execution, and research report publication must use the established transaction and lease rules.
-- Historical downloads remain supervised and bounded until provider usage, total retrieval deadlines, cooldown behavior, and coverage requirements are resolved.
+- Historical downloads remain bounded and subject to supervision; the Phase 5 worker automates pending operations only while it is running. Provider usage, total retrieval deadlines, cooldown behavior, and coverage requirements remain operational constraints.
+- Estimated freshness and market-session labels do not guarantee that prices are current, that markets are open on special holidays, or that candle coverage is complete.
 
 ## Architecture Documentation
 
@@ -850,7 +905,7 @@ The following documents preserve the technical decisions and implementation cont
 - [Phase 2 — Project Setup Decision Record](docs/phase2-decision-record.md)
 - [Phase 3 — Database Design & Persistence Decision Record](docs/phase3-decision-record.md)
 
-Each record documents the architecture, implementation decisions, verification results, constraints, and next-phase handoff. The Phase 4 Decision Record will be finalized after repository closure.
+Each record documents architecture, implementation decisions, verification evidence, constraints, and next-phase handoff. Record links should be added here only after the corresponding documents exist in `docs/`; the Phase 5 Decision Record is prepared during phase closure.
 
 For detailed database table names, columns, foreign keys, transaction rules, research-job lifecycle behavior, and backup validation, refer to the Phase 3 Decision Record and the applied Alembic migration.
 
