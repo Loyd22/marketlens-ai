@@ -74,6 +74,80 @@ class MarketCandleRepository:
 
         return list(self.session.scalars(statement).all())
 
+    def list_complete_page(
+        self,
+        *,
+        series_id: int,
+        timeframe: str,
+        limit: int = 200,
+        before: datetime | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+    ) -> tuple[list[MarketCandle], bool]:
+        """Return a bounded page of complete candles in ascending time order.
+
+        Supports latest, exclusive backward cursor, or half-open range queries.
+        The boolean indicates whether older matching candles remain.
+        """
+        if series_id <= 0:
+            raise ValueError("series_id must be positive")
+
+        self._validate_limit(limit)
+
+        # Validate the three mutually exclusive historical query modes.
+        if before is not None:
+            self._require_aware_datetime(before)
+
+            if start_time is not None or end_time is not None:
+                raise ValueError(
+                    "before cannot be combined with start_time or end_time"
+                )
+
+        if (start_time is None) != (end_time is None):
+            raise ValueError("start_time and end_time must be provided together")
+
+        if start_time is not None and end_time is not None:
+            self._require_aware_datetime(start_time)
+            self._require_aware_datetime(end_time)
+
+            if start_time >= end_time:
+                raise ValueError("start_time must be earlier than end_time")
+
+        # Apply financial identity and completeness filters in SQL.
+        # Filtering before LIMIT avoids incomplete candles consuming slots.
+        statement = select(MarketCandle).where(
+            MarketCandle.series_id == series_id,
+            MarketCandle.timeframe == timeframe,
+            MarketCandle.is_complete.is_(True),
+        )
+
+        if before is not None:
+            # Exclusive cursor: the previous page's oldest candle is excluded.
+            statement = statement.where(MarketCandle.open_time < before)
+
+        if start_time is not None and end_time is not None:
+            # Use the half-open interval [start_time, end_time).
+            statement = statement.where(
+                MarketCandle.open_time >= start_time,
+                MarketCandle.open_time < end_time,
+            )
+
+        # A descending query finds the newest records efficiently.
+        # One extra record tells us whether older matching data exists.
+        statement = statement.order_by(MarketCandle.open_time.desc()).limit(limit + 1)
+
+        matches = list(self.session.scalars(statement).all())
+
+        has_more = len(matches) > limit
+
+        # Remove the extra probe row before returning the page.
+        page = matches[:limit]
+
+        # React receives chronological candles: oldest to newest.
+        page.reverse()
+
+        return page, has_more
+
     def get_latest(
         self,
         *,
