@@ -3,6 +3,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { CandlestickChart } from './components/charts/CandlestickChart'
 import { toChartCandles } from './utils/chartCandles'
 import type { ChartCandle } from './utils/chartCandles'
+
+import { HistoricalRefreshPanel } from './components/market/HistoricalRefreshPanel'
+
+import { MarketDataStatus } from './components/market/MarketDataStatus'
+
 import {
   fetchMarketCandles,
   fetchMarketDataSeries,
@@ -476,6 +481,18 @@ function App() {
                 </div>
               </section>
 
+
+
+              {selectedSeriesId !== null && selectedSeries && (
+                <HistoricalRefreshPanel
+                  key={`${selectedSeriesId}-${timeframe}`}
+                  seriesId={selectedSeriesId}
+                  timeframe={timeframe}
+                  onCompleted={retryCandles}
+                />
+              )}
+
+
               <div className="workspace-grid">
                 <section className="chart-panel" aria-label="Market chart">
                   <div className="panel-heading">
@@ -486,8 +503,37 @@ function App() {
                         <span> · {timeframe}</span>
                       </h2>
                     </div>
-                    <span className="neutral-status">Historical data</span>
+                    
+                    {/* Chart controls: refreshes stored candles without downloading new data. */}
+                    <div className="chart-heading-actions">
+                      <span className="neutral-status">Historical data</span>
+
+                      <button
+                        type="button"
+                        className="chart-refresh-button"
+                        onClick={retryCandles}
+                        disabled={
+                          selectedSeriesId === null ||
+                          seriesState.status !== 'success' ||
+                          candleState.status === 'loading'
+                        }
+                        aria-label="Refresh stored market candles"
+                      >
+                        {candleState.status === 'loading'
+                          ? 'Loading…'
+                          : 'Refresh Chart'}
+                      </button>
+                    </div>
+
                   </div>
+
+                  {/* Ipinapakita ang metadata para sa napiling series at timeframe. */}
+                 {/* Ginagamit ang source identity para sa tamang market-session rules. */}
+                <MarketDataStatus
+                  timeframe={timeframe}
+                  source={selectedSeries?.source ?? null}
+                  metadata={activePage?.metadata ?? null}
+                />
 
                   {selectedSeries && activePage &&
                   activePage.candles.length > 0 &&
@@ -607,16 +653,31 @@ function App() {
                           </>
                         )}
 
-                        {selectedSeries && activePage &&
-                          activePage.candles.length === 0 && (
-                            <>
-                              <h3>No historical candles available</h3>
-                              <p>
-                                No complete candles were found for this
-                                financial series and timeframe.
-                              </p>
-                            </>
-                          )}
+                       {selectedSeries && activePage &&
+                        activePage.candles.length === 0 && (
+                          <>
+                            <h3>No historical candles available</h3>
+
+                            <p>
+                              No complete {timeframe} candles are stored for
+                              the selected financial series.
+                            </p>
+
+                            <p>
+                              Use Update Historical Data above the chart
+                              to download candles for this timeframe.
+                            </p>
+
+                            {/* Reload PostgreSQL candles after a download finishes. */}
+                            <button
+                              className="retry-button"
+                              type="button"
+                              onClick={retryCandles}
+                            >
+                              Check for New Candles
+                            </button>
+                          </>
+                        )}
 
                         {seriesState.status === 'idle' && (
                           <p>Preparing market-data connection.</p>

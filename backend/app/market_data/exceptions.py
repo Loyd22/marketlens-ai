@@ -131,3 +131,7 @@ class HistoricalDownloaderBusyError(MarketDataIngestionError):
 
 class HistoricalExecutionCoordinationError(MarketDataIngestionError):
     """Indicate that execution coordination cannot be confirmed."""
+
+
+class ActiveHistoricalOperationConflictError(MarketDataIngestionError):
+    """May existing active operation na sumasakop sa requested interval."""

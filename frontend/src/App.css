@@ -672,3 +672,432 @@
   outline: 2px solid #59c5b9;
   outline-offset: 2px;
 }
+
+
+
+/* Lalagyan ng historical refresh controls sa market workspace. */
+.historical-refresh {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 19px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+/* Inihihiwalay ang panel title at UTC indicator. */
+.historical-refresh-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.historical-refresh-heading strong {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.historical-refresh-heading p {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.historical-refresh-mode {
+  font-size: 10px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+/* Pinapantay ang date inputs at refresh button. */
+.historical-refresh-controls {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.historical-refresh-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.historical-refresh-controls input {
+  min-height: 36px;
+  padding: 7px 10px;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color-scheme: dark;
+}
+
+/* Nagpapakita ng aksiyon at disabled state habang may active job. */
+.historical-refresh-button {
+  min-height: 36px;
+  padding: 7px 14px;
+  color: #b6eee8;
+  background: #244a4c;
+  border: 1px solid #3a7273;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.historical-refresh-button:hover:not(:disabled) {
+  background: #2e5a5c;
+}
+
+.historical-refresh-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Dito ipinapakita ang job ID, status, at anumang error. */
+.historical-refresh-feedback {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.historical-refresh-feedback p[role="alert"] {
+  color: #f0a0a7;
+}
+
+.historical-refresh-feedback button {
+  margin-left: 8px;
+  padding: 3px 8px;
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+/* Pinananatiling maayos ang controls sa maliit na screen. */
+@media (max-width: 780px) {
+  .historical-refresh-heading {
+    flex-wrap: wrap;
+  }
+
+  .historical-refresh-controls {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .historical-refresh-controls input,
+  .historical-refresh-button {
+    width: 100%;
+  }
+}
+
+
+
+/* Market data metadata panel sa loob ng research terminal. */
+.market-data-status {
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #111c29;
+}
+
+.market-data-status-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+
+.market-data-mode {
+  color: #96cfc0;
+  font-size: 11px;
+  border: 1px solid #315851;
+  border-radius: 5px;
+  padding: 5px 8px;
+}
+
+.market-data-status-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.market-data-status-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.market-data-status-grid span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.market-data-status-grid strong {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.market-data-disclaimer {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+@media (max-width: 700px) {
+  .market-data-status-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+
+
+
+/* Visual status ng estimated market-data freshness. */
+.freshness-within_window {
+  color: #8ad9b1;
+}
+
+.freshness-delayed {
+  color: #f0a19d;
+}
+
+.freshness-unknown {
+  color: var(--muted);
+}
+
+
+
+
+/* Align the chart status and chart refresh action. */
+.chart-heading-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* Manual reload for candles already stored in PostgreSQL. */
+.chart-refresh-button {
+  padding: 7px 11px;
+  border: 1px solid #3a7273;
+  border-radius: 6px;
+  background: #193238;
+  color: #b6eee8;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.chart-refresh-button:hover:not(:disabled) {
+  background: #244a4c;
+}
+
+/* Prevent repeated requests while the chart is loading. */
+.chart-refresh-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Keep controls accessible through keyboard navigation. */
+.chart-refresh-button:focus-visible {
+  outline: 2px solid #59c5b9;
+  outline-offset: 2px;
+}
+
+@media (max-width: 780px) {
+  .chart-heading-actions {
+    justify-content: flex-start;
+  }
+}
+
+
+/*
+ * Phase 5.6.4 — Responsive Dashboard Improvements
+ * Pinapaganda ang layout sa laptop, tablet at mobile screens.
+ */
+
+/* Panatilihing flexible ang chart at research columns. */
+.workspace-grid {
+  min-width: 0;
+}
+
+.chart-panel,
+.research-panel,
+.main-content {
+  min-width: 0;
+}
+
+/* Pigilan ang toolbar controls na lumampas sa available width. */
+.market-toolbar {
+  min-width: 0;
+  gap: 16px;
+}
+
+.toolbar-actions {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+/* Panatilihing scrollable ang timeframe selection kapag masikip. */
+.timeframe-picker {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.timeframe-picker button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Iwasan ang overflow kapag mahaba ang timestamp o metadata. */
+.chart-information {
+  flex-wrap: wrap;
+  line-height: 1.5;
+}
+
+.market-data-status-grid > div {
+  min-width: 0;
+}
+
+/* Laptop at smaller desktop layouts. */
+@media (max-width: 1280px) {
+  .workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Ilagay ang research tools sa ilalim ng chart. */
+  .research-panel {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .research-panel > .panel-heading {
+    grid-column: 1 / -1;
+  }
+
+  .market-data-status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Tablet layouts. */
+@media (max-width: 900px) {
+  .market-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .toolbar-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .chart-canvas,
+  .chart-shell,
+  .chart-canvas .candlestick-chart,
+  .chart-canvas .chart-shell .candlestick-chart {
+    min-height: 360px;
+  }
+
+  .panel-heading {
+    flex-wrap: wrap;
+  }
+}
+
+/* Mobile layouts. */
+@media (max-width: 780px) {
+  /* Gawing horizontally scrollable ang workspace navigation. */
+  .navigation {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    scrollbar-width: thin;
+  }
+
+  .nav-button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .series-select {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .toolbar-actions {
+    align-items: stretch;
+  }
+
+  .timeframe-picker {
+    width: 100%;
+  }
+
+  /* Gawing vertical ang research center sections. */
+  .research-panel {
+    display: block;
+  }
+
+  .market-data-status-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .chart-information {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .chart-canvas,
+  .chart-shell,
+  .chart-canvas .candlestick-chart,
+  .chart-canvas .chart-shell .candlestick-chart {
+    min-height: 320px;
+  }
+
+  .panel-footer {
+    flex-wrap: wrap;
+  }
+}
+
+/* Very small phones. */
+@media (max-width: 480px) {
+  .main-content {
+    padding: 10px;
+  }
+
+  .panel-heading {
+    padding: 15px;
+  }
+
+  .market-data-status {
+    padding: 12px;
+  }
+
+  .chart-heading-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .chart-canvas,
+  .chart-shell,
+  .chart-canvas .candlestick-chart,
+  .chart-canvas .chart-shell .candlestick-chart {
+    min-height: 280px;
+  }
+}

@@ -1,7 +1,7 @@
 from datetime import timedelta
 from random import random
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -11,6 +11,7 @@ from app.market_data.contracts import (
     Timeframe,
 )
 from app.market_data.exceptions import (
+    ActiveHistoricalOperationConflictError,
     HistoricalExecutionCoordinationError,
     HistoricalExecutionOwnershipError,
     ImportLifecycleError,
@@ -88,17 +89,19 @@ class HistoricalIngestionService:
     def register_operation(
         self,
         request: HistoricalIngestionRequest,
+        *,
+        prevent_active_overlap: bool = False,
     ) -> int:
-        """Register a historical operation and its complete window plan."""
+        """Nagrerehistro ng operation at optional na pumipigil sa overlap."""
 
         if not isinstance(request, HistoricalIngestionRequest):
             raise TypeError("request must be a HistoricalIngestionRequest")
 
-        # Generate the deterministic plan before opening a transaction.
+        # Binubuo muna ang download windows bago magbukas ng transaction.
         plans = HistoricalWindowPlanner.plan(request)
 
         with self._session_factory.begin() as session:
-            # Resolve the registered financial identity.
+            # Kinukuha ang existing financial series identity.
             series_id = MarketDataIdentityService(session).resolve_series_id(
                 request=request.market_request,
                 provider_code=self._provider.provider_code,
@@ -108,13 +111,38 @@ class HistoricalIngestionService:
 
             window_repository = HistoricalIngestionWindowRepository(session)
 
-            # Register the pending historical operation.
+            if prevent_active_overlap:
+                # Sinisiguro ng database lock na isa-isa ang guarded
+                # registrations, kahit sabay ang dalawang API requests.
+                session.execute(
+                    text("SELECT pg_advisory_xact_lock(:namespace, :resource)"),
+                    {
+                        "namespace": 731943,
+                        "resource": 1,
+                    },
+                )
+
+                # Sa loob ng parehong transaction ginagawa ang check.
+                existing = operation_repository.find_overlapping_active_operation(
+                    series_id=series_id,
+                    timeframe=request.market_request.timeframe.value,
+                    requested_start=request.market_request.start_time,
+                    requested_end=request.market_request.end_time,
+                )
+
+                if existing is not None:
+                    # Walang bagong operation na ise-save kapag may conflict.
+                    raise ActiveHistoricalOperationConflictError(
+                        "An overlapping historical operation is active"
+                    )
+
+            # Gumagawa ng pending operation sa database.
             operation = operation_repository.create(
                 series_id=series_id,
                 request=request,
             )
 
-            # Register every planned window atomically.
+            # Sine-save ang lahat ng planned download windows.
             window_repository.register_plan(
                 operation=operation,
                 plans=plans,
@@ -122,7 +150,7 @@ class HistoricalIngestionService:
 
             operation_id = operation.id
 
-        # Return the durable identifier only after commit.
+        # Ibinabalik ang ID pagkatapos ng successful commit.
         return operation_id
 
     def get_snapshot(

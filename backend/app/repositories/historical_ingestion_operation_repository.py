@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -418,3 +418,67 @@ class HistoricalIngestionOperationRepository:
             raise ValueError(
                 f"Window outcomes require operation status {expected.value}"
             )
+
+    def find_overlapping_active_operation(
+        self,
+        *,
+        series_id: int,
+        timeframe: str,
+        requested_start: datetime,
+        requested_end: datetime,
+    ) -> HistoricalIngestionOperation | None:
+        """Hinahanap ang active operation na nag-o-overlap sa request."""
+
+        # Active ang pending, running, at paused operations.
+        active_statuses = (
+            HistoricalOperationStatus.PENDING.value,
+            HistoricalOperationStatus.RUNNING.value,
+            HistoricalOperationStatus.PAUSED.value,
+        )
+
+        # May overlap kapag nagtatagpo ang dalawang date interval.
+        statement = (
+            select(HistoricalIngestionOperation)
+            .where(
+                HistoricalIngestionOperation.series_id == series_id,
+                HistoricalIngestionOperation.timeframe == timeframe,
+                HistoricalIngestionOperation.status.in_(active_statuses),
+                HistoricalIngestionOperation.requested_start < requested_end,
+                HistoricalIngestionOperation.requested_end > requested_start,
+            )
+            .order_by(HistoricalIngestionOperation.id.asc())
+            .limit(1)
+        )
+
+        # None ang resulta kapag walang conflict.
+        return self.session.scalar(statement)
+
+    def find_latest_active_operation(
+        self,
+        *,
+        series_id: int,
+        timeframe: str,
+    ) -> HistoricalIngestionOperation | None:
+        """Hinahanap ang pinakabagong active historical operation."""
+
+        # Kasama ang paused para hindi mawala ang job na kailangan ng review.
+        active_statuses = (
+            HistoricalOperationStatus.PENDING.value,
+            HistoricalOperationStatus.RUNNING.value,
+            HistoricalOperationStatus.PAUSED.value,
+        )
+
+        # Pinipili lang ang operation para sa napiling series at timeframe.
+        statement = (
+            select(HistoricalIngestionOperation)
+            .where(
+                HistoricalIngestionOperation.series_id == series_id,
+                HistoricalIngestionOperation.timeframe == timeframe,
+                HistoricalIngestionOperation.status.in_(active_statuses),
+            )
+            .order_by(HistoricalIngestionOperation.id.desc())
+            .limit(1)
+        )
+
+        # None kapag walang active operation na nakita.
+        return self.session.scalar(statement)
