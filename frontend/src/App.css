@@ -558,3 +558,117 @@
     min-width: 180px;
   }
 }
+
+
+/* Display pagination progress without covering the candlestick chart. */
+.history-status {
+  min-height: 25px;
+  padding: 5px 14px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* Provide a small retry action when an older-page request fails. */
+.history-status button {
+  margin-left: 8px;
+  padding: 2px 8px;
+  color: #b6eee8;
+  background: transparent;
+  border: 1px solid #3a7273;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+
+
+/* Keep the market chart panel as a vertically arranged workspace. */
+.chart-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Allow the rendered chart to occupy the available panel height. */
+.chart-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Keep the historical candle information outside the drawing area. */
+.chart-information {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* Give TradingView a real vertical drawing area. */
+.chart-canvas {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 420px;
+  width: 100%;
+  overflow: hidden;
+}
+
+/* Ensure Lightweight Charts fills its containing element. */
+.chart-canvas .candlestick-chart {
+  display: block;
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 420px;
+}
+
+
+/* Keep the chart and its navigation control in the same sized workspace. */
+.chart-shell {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 420px;
+  min-width: 0;
+}
+
+/* Override earlier chart sizing rules without affecting other panels. */
+.chart-canvas .chart-shell .candlestick-chart {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 420px;
+}
+
+/* Place chart navigation above the drawing surface. */
+.chart-latest-button {
+  position: absolute;
+  top: 12px;
+  right: 70px;
+  z-index: 2;
+  border: 1px solid #354255;
+  border-radius: 6px;
+  background: #172331;
+  color: #b6d7d4;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.chart-latest-button:hover {
+  background: #243649;
+}
+
+.chart-latest-button:focus-visible {
+  outline: 2px solid #59c5b9;
+  outline-offset: 2px;
+}

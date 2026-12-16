@@ -1,5 +1,8 @@
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { CandlestickChart } from './components/charts/CandlestickChart'
+import { toChartCandles } from './utils/chartCandles'
+import type { ChartCandle } from './utils/chartCandles'
 import {
   fetchMarketCandles,
   fetchMarketDataSeries,
@@ -71,6 +74,16 @@ function formatUtcTimestamp(value: string | null): string {
   }).format(date) + ' UTC'
 }
 
+// Derive useful display decimals without exposing fixed-width DB padding.
+function getPricePrecision(prices: string[]): number {
+  let precision = 2
+  for (const price of prices) {
+    const fraction = price.split('.')[1]?.replace(/0+$/, '') ?? ''
+    precision = Math.max(precision, fraction.length)
+  }
+  return Math.min(8, precision)
+}
+
 // Render the trading terminal and coordinate read-only market-data requests.
 function App() {
   const [workspace, setWorkspace] = useState<Workspace>('Markets')
@@ -85,6 +98,10 @@ function App() {
 
   const [seriesReload, setSeriesReload] = useState(0)
   const [candleReload, setCandleReload] = useState(0)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const [olderError, setOlderError] = useState<string | null>(null)
+  const olderRequestRef = useRef<AbortController | null>(null)
+  const olderInFlightRef = useRef(false)
 
   // Discover registered financial series when the dashboard starts.
   useEffect(() => {
@@ -124,6 +141,15 @@ function App() {
     return () => controller.abort()
   }, [seriesReload])
 
+  // Cancel pagination when the financial series or timeframe changes.
+  useEffect(() => {
+    return () => {
+      olderRequestRef.current?.abort()
+      olderRequestRef.current = null
+      olderInFlightRef.current = false
+    }
+  }, [selectedSeriesId, timeframe, candleReload])
+
   // Fetch candles whenever the selected financial identity or timeframe changes.
   useEffect(() => {
     if (selectedSeriesId === null || seriesState.status !== 'success') {
@@ -133,6 +159,8 @@ function App() {
     const controller = new AbortController()
 
     async function loadCandles() {
+      setOlderError(null)
+      setLoadingOlder(false)
       setCandleState({ status: 'loading' })
 
       try {
@@ -170,12 +198,20 @@ function App() {
 
     if (!Number.isSafeInteger(nextId)) return
 
+    olderRequestRef.current?.abort()
+    olderInFlightRef.current = false
+    setLoadingOlder(false)
+    setOlderError(null)
     setCandleState({ status: 'idle' })
     setSelectedSeriesId(nextId)
   }
 
   // Change timeframe without displaying candles from the previous one.
   function changeTimeframe(value: Timeframe) {
+    olderRequestRef.current?.abort()
+    olderInFlightRef.current = false
+    setLoadingOlder(false)
+    setOlderError(null)
     setCandleState({ status: 'idle' })
     setTimeframe(value)
   }
@@ -186,6 +222,10 @@ function App() {
   }
 
   function retryCandles() {
+    olderRequestRef.current?.abort()
+    olderInFlightRef.current = false
+    setLoadingOlder(false)
+    setOlderError(null)
     setCandleState({ status: 'idle' })
     setCandleReload((value) => value + 1)
   }
@@ -197,11 +237,123 @@ function App() {
     (series) => series.id === selectedSeriesId,
   )
 
+  
   const loadedPage =
     candleState.status === 'success' ? candleState.data : null
 
+  // Never render a previous series or timeframe after selection changes.
+  const activePage =
+    loadedPage &&
+    loadedPage.series.id === selectedSeriesId &&
+    loadedPage.timeframe === timeframe
+      ? loadedPage
+      : null
+
   const latestStoredTime =
-    loadedPage?.metadata.latest_available_open_time ?? null
+    activePage?.metadata.latest_available_open_time ?? null
+
+  // Use only significant observed decimals for chart labels (2–8 digits).
+  const pricePrecision = useMemo(() => {
+    if (!activePage) return 2
+    return getPricePrecision(
+      activePage.candles.flatMap((row) => [
+        row.open, row.high, row.low, row.close,
+      ]),
+    )
+  }, [activePage])
+
+  // Request an exclusive older page and prepend it without replacing newer data.
+  async function loadOlderCandles() {
+    if (
+      !activePage ||
+      !activePage.pagination.has_more ||
+      !activePage.pagination.next_before ||
+      olderInFlightRef.current
+    ) return
+
+    const seriesId = activePage.series.id
+    const requestedTimeframe = activePage.timeframe
+    const before = activePage.pagination.next_before
+    const earliest = activePage.candles[0]?.open_time
+    if (!earliest) return
+
+    const controller = new AbortController()
+    olderRequestRef.current = controller
+    olderInFlightRef.current = true
+    setLoadingOlder(true)
+    setOlderError(null)
+
+    try {
+      const olderPage = await fetchMarketCandles(
+        { seriesId, timeframe: requestedTimeframe, limit: 200, before },
+        controller.signal,
+      )
+      if (controller.signal.aborted) return
+
+      // An exclusive cursor must return strictly older, nonoverlapping rows.
+      const rows = olderPage.candles
+      if (
+        olderPage.series.id !== seriesId ||
+        olderPage.timeframe !== requestedTimeframe ||
+        rows.length === 0 ||
+        rows.some((row) => Date.parse(row.open_time) >= Date.parse(earliest)) ||
+        (olderPage.pagination.has_more && olderPage.pagination.next_before === before)
+      ) {
+        throw new Error('Historical pagination returned an inconsistent page.')
+      }
+
+      setCandleState((current) => {
+        if (
+          current.status !== 'success' ||
+          current.data.series.id !== seriesId ||
+          current.data.timeframe !== requestedTimeframe ||
+          current.data.pagination.next_before !== before
+        ) return current
+
+        return {
+          status: 'success',
+          data: {
+            ...current.data,
+            candles: [...rows, ...current.data.candles],
+            pagination: olderPage.pagination,
+          },
+        }
+      })
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setOlderError(error instanceof Error ? error.message : getErrorMessage(error))
+      }
+    } finally {
+      if (olderRequestRef.current === controller) {
+        olderRequestRef.current = null
+        olderInFlightRef.current = false
+        setLoadingOlder(false)
+      }
+    }
+  }
+
+  // Chart conversion is display-only; preserve API Decimal strings in state.
+  const chartResult = useMemo(() => {
+    const empty: ChartCandle[] = []
+
+    if (!activePage || activePage.candles.length === 0) {
+      return { data: empty, error: null as string | null }
+    }
+
+    try {
+      return {
+        data: toChartCandles(activePage.candles),
+        error: null as string | null,
+      }
+    } catch {
+      // Fail visibly instead of displaying misleading financial prices.
+      return {
+        data: empty,
+        error: 'Stored historical candles could not be displayed safely.',
+      }
+    }
+  }, [activePage])
+
 
   return (
     <div className="terminal">
@@ -337,121 +489,152 @@ function App() {
                     <span className="neutral-status">Historical data</span>
                   </div>
 
-                  <div className="chart-placeholder">
-                    <div className="placeholder-content" aria-live="polite">
-                      {seriesState.status === 'loading' && (
-                        <>
-                          <h3>Discovering financial series</h3>
-                          <p>Checking registered instruments and providers.</p>
-                        </>
-                      )}
-
-                      {seriesState.status === 'error' && (
-                        <>
-                          <h3>Series discovery failed</h3>
-                          <p role="alert">{seriesState.message}</p>
-                          <button
-                            className="retry-button"
-                            onClick={retrySeries}
-                            type="button"
-                          >
-                            Retry connection
-                          </button>
-                        </>
-                      )}
-
-                      {seriesState.status === 'success' &&
-                        availableSeries.length === 0 && (
+                  {selectedSeries && activePage &&
+                  activePage.candles.length > 0 &&
+                  !chartResult.error ? (
+                    <div className="chart-view">
+                      <div className="chart-information">
+                        <span>
+                          {activePage.candles.length} complete candles
+                        </span>
+                        <span>
+                          Latest stored: {formatUtcTimestamp(latestStoredTime)}
+                        </span>
+                      </div>
+                      <div className="chart-canvas">
+                        <CandlestickChart
+                          key={`${activePage.series.id}-${activePage.timeframe}`}
+                          candles={chartResult.data}
+                          hasMore={activePage.pagination.has_more}
+                          loadingOlder={loadingOlder}
+                          autoLoadEnabled={!olderError}
+                          pricePrecision={pricePrecision}
+                          onLoadOlder={() => { void loadOlderCandles() }}
+                        />
+                      </div>
+                      <div className="history-status" aria-live="polite">
+                        {loadingOlder && <span>Loading older candles…</span>}
+                        {olderError && (
+                          <span role="alert">
+                            {olderError}{' '}
+                            <button type="button" onClick={() => { void loadOlderCandles() }}>
+                              Retry older history
+                            </button>
+                          </span>
+                        )}
+                        {!loadingOlder && !olderError && !activePage.pagination.has_more && (
+                          <span>Beginning of available stored history</span>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="chart-placeholder">
+                      <div className="placeholder-content" aria-live="polite">
+                        {seriesState.status === 'loading' && (
                           <>
-                            <h3>No registered financial series</h3>
-                            <p>
-                              Register an active financial identity through
-                              the existing backend workflow.
-                            </p>
+                            <h3>Discovering financial series</h3>
+                            <p>Checking registered instruments and providers.</p>
+                          </>
+                        )}
+
+                        {seriesState.status === 'error' && (
+                          <>
+                            <h3>Series discovery failed</h3>
+                            <p role="alert">{seriesState.message}</p>
                             <button
                               className="retry-button"
-                              type="button"
                               onClick={retrySeries}
+                              type="button"
                             >
-                              Refresh series
+                              Retry connection
                             </button>
                           </>
                         )}
 
-                      {selectedSeries && candleState.status === 'loading' && (
-                        <>
-                          <h3>Loading historical candles</h3>
-                          <p>
-                            Retrieving complete {timeframe} candles from
-                            PostgreSQL.
-                          </p>
-                        </>
-                      )}
+                        {seriesState.status === 'success' &&
+                          availableSeries.length === 0 && (
+                            <>
+                              <h3>No registered financial series</h3>
+                              <p>
+                                Register an active financial identity through
+                                the existing backend workflow.
+                              </p>
+                              <button
+                                className="retry-button"
+                                type="button"
+                                onClick={retrySeries}
+                              >
+                                Refresh series
+                              </button>
+                            </>
+                          )}
 
-                      {selectedSeries && candleState.status === 'error' && (
-                        <>
-                          <h3>Candle request failed</h3>
-                          <p role="alert">{candleState.message}</p>
-                          <button
-                            className="retry-button"
-                            type="button"
-                            onClick={retryCandles}
-                          >
-                            Retry candle request
-                          </button>
-                        </>
-                      )}
-
-                      {selectedSeries && loadedPage &&
-                        loadedPage.candles.length === 0 && (
+                        {selectedSeries && candleState.status === 'loading' && (
                           <>
-                            <h3>No historical candles available</h3>
+                            <h3>Loading historical candles</h3>
                             <p>
-                              No complete candles were found for the selected
-                              financial series and timeframe.
+                              Retrieving complete {timeframe} candles from
+                              PostgreSQL.
                             </p>
                           </>
                         )}
 
-                      {selectedSeries && loadedPage &&
-                        loadedPage.candles.length > 0 && (
+                        {selectedSeries && candleState.status === 'error' && (
                           <>
-                            <div
-                              className="placeholder-symbol"
-                              aria-hidden="true"
+                            <h3>Candle request failed</h3>
+                            <p role="alert">{candleState.message}</p>
+                            <button
+                              className="retry-button"
+                              type="button"
+                              onClick={retryCandles}
                             >
-                              ◈
-                            </div>
-                            <h3>
-                              {loadedPage.candles.length} candles loaded
-                            </h3>
-                            <p>
-                              Historical candle data is connected.
-                              Candlestick rendering will be added in Phase 5.4.
-                            </p>
-                            <span>
-                              Latest stored complete candle:{' '}
-                              {formatUtcTimestamp(latestStoredTime)}
-                            </span>
+                              Retry candle request
+                            </button>
                           </>
                         )}
 
-                      {seriesState.status === 'idle' && (
-                        <p>Preparing market-data connection.</p>
-                      )}
+                        {selectedSeries && chartResult.error && (
+                          <>
+                            <h3>Historical data validation failed</h3>
+                            <p role="alert">{chartResult.error}</p>
+                            <button
+                              className="retry-button"
+                              type="button"
+                              onClick={retryCandles}
+                            >
+                              Reload historical data
+                            </button>
+                          </>
+                        )}
+
+                        {selectedSeries && activePage &&
+                          activePage.candles.length === 0 && (
+                            <>
+                              <h3>No historical candles available</h3>
+                              <p>
+                                No complete candles were found for this
+                                financial series and timeframe.
+                              </p>
+                            </>
+                          )}
+
+                        {seriesState.status === 'idle' && (
+                          <p>Preparing market-data connection.</p>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   <div className="panel-footer">
                     <span>
-                      Coverage: {loadedPage
-                        ? loadedPage.metadata.coverage_status
+                      Coverage: {activePage
+                        ? activePage.metadata.coverage_status
                         : 'Not checked'}
                     </span>
                     <span>
-                      {loadedPage
-                        ? `${loadedPage.candles.length} loaded · More history: ${
-                          loadedPage.pagination.has_more ? 'Yes' : 'No'
+                      {activePage
+                        ? `${activePage.candles.length} loaded · More history: ${
+                          activePage.pagination.has_more ? 'Yes' : 'No'
                         }`
                         : 'Timezone: UTC'}
                     </span>
