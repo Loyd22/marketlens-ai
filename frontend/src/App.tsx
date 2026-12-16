@@ -1,121 +1,521 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
+
+import { useEffect, useState } from 'react'
+import {
+  fetchMarketCandles,
+  fetchMarketDataSeries,
+  MarketDataApiError,
+} from './services/marketDataApi'
+import type {
+  CandlePageResponse,
+  SeriesMetadata,
+  Timeframe,
+} from './types/marketData'
 import './App.css'
 
+type Workspace = 'Markets' | 'Research' | 'Backtesting' | 'Models'
+
+type LoadState<T> =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'success'; data: T }
+  | { status: 'error'; message: string }
+
+const TIMEFRAMES: Timeframe[] = [
+  'M1', 'M5', 'M15', 'H1', 'H4', 'D1',
+]
+
+const WORKSPACES: Workspace[] = [
+  'Markets', 'Research', 'Backtesting', 'Models',
+]
+
+// Convert unexpected errors into a safe message for the interface.
+function getErrorMessage(error: unknown): string {
+  if (error instanceof MarketDataApiError) {
+    return error.message
+  }
+
+  return 'An unexpected market-data error occurred.'
+}
+
+// Select XAU/USD when available, otherwise use the first registered series.
+function selectInitialSeries(
+  series: SeriesMetadata[],
+): number | null {
+  if (series.length === 0) return null
+
+  const preferred = series.find(
+    (item) => item.instrument === 'XAU/USD',
+  )
+
+  return (preferred ?? series[0]).id
+}
+
+// Format a stored UTC timestamp for the research terminal.
+function formatUtcTimestamp(value: string | null): string {
+  if (!value) return 'Not available'
+
+  const date = new Date(value)
+
+  if (Number.isNaN(date.getTime())) {
+    return 'Invalid timestamp'
+  }
+
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'UTC',
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date) + ' UTC'
+}
+
+// Render the trading terminal and coordinate read-only market-data requests.
 function App() {
-  const [count, setCount] = useState(0)
+  const [workspace, setWorkspace] = useState<Workspace>('Markets')
+  const [timeframe, setTimeframe] = useState<Timeframe>('H1')
+  const [selectedSeriesId, setSelectedSeriesId] = useState<number | null>(null)
+
+  const [seriesState, setSeriesState] =
+    useState<LoadState<SeriesMetadata[]>>({ status: 'idle' })
+
+  const [candleState, setCandleState] =
+    useState<LoadState<CandlePageResponse>>({ status: 'idle' })
+
+  const [seriesReload, setSeriesReload] = useState(0)
+  const [candleReload, setCandleReload] = useState(0)
+
+  // Discover registered financial series when the dashboard starts.
+  useEffect(() => {
+    const controller = new AbortController()
+
+    async function loadSeries() {
+      setSeriesState({ status: 'loading' })
+
+      try {
+        const series = await fetchMarketDataSeries(controller.signal)
+
+        if (controller.signal.aborted) return
+
+        setSeriesState({ status: 'success', data: series })
+
+        setSelectedSeriesId((current) => {
+          if (current !== null && series.some((item) => item.id === current)) {
+            return current
+          }
+          return selectInitialSeries(series)
+        })
+      } catch (error) {
+        if (controller.signal.aborted) return
+
+        setSeriesState({
+          status: 'error',
+          message: getErrorMessage(error),
+        })
+        setSelectedSeriesId(null)
+        setCandleState({ status: 'idle' })
+      }
+    }
+
+    void loadSeries()
+
+    // Abort obsolete requests during unmount or development remount.
+    return () => controller.abort()
+  }, [seriesReload])
+
+  // Fetch candles whenever the selected financial identity or timeframe changes.
+  useEffect(() => {
+    if (selectedSeriesId === null || seriesState.status !== 'success') {
+      return
+    }
+
+    const controller = new AbortController()
+
+    async function loadCandles() {
+      setCandleState({ status: 'loading' })
+
+      try {
+        const page = await fetchMarketCandles(
+          {
+            seriesId: selectedSeriesId as number,
+            timeframe,
+            limit: 200,
+          },
+          controller.signal,
+        )
+
+        if (controller.signal.aborted) return
+
+        setCandleState({ status: 'success', data: page })
+      } catch (error) {
+        if (controller.signal.aborted) return
+
+        setCandleState({
+          status: 'error',
+          message: getErrorMessage(error),
+        })
+      }
+    }
+
+    void loadCandles()
+
+    // Do not let an older timeframe or series request overwrite new data.
+    return () => controller.abort()
+  }, [selectedSeriesId, timeframe, candleReload, seriesState.status])
+
+  // Change the financial series and clear data from the previous identity.
+  function changeSeries(value: string) {
+    const nextId = Number(value)
+
+    if (!Number.isSafeInteger(nextId)) return
+
+    setCandleState({ status: 'idle' })
+    setSelectedSeriesId(nextId)
+  }
+
+  // Change timeframe without displaying candles from the previous one.
+  function changeTimeframe(value: Timeframe) {
+    setCandleState({ status: 'idle' })
+    setTimeframe(value)
+  }
+
+  // Retry the failed discovery or candle request without reloading the browser.
+  function retrySeries() {
+    setSeriesReload((value) => value + 1)
+  }
+
+  function retryCandles() {
+    setCandleState({ status: 'idle' })
+    setCandleReload((value) => value + 1)
+  }
+
+  const availableSeries =
+    seriesState.status === 'success' ? seriesState.data : []
+
+  const selectedSeries = availableSeries.find(
+    (series) => series.id === selectedSeriesId,
+  )
+
+  const loadedPage =
+    candleState.status === 'success' ? candleState.data : null
+
+  const latestStoredTime =
+    loadedPage?.metadata.latest_available_open_time ?? null
 
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
+    <div className="terminal">
+      <header className="terminal-header">
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true">M</div>
+          <div>
+            <strong>MarketLens <span>AI</span></strong>
+            <p>Trading Research Terminal</p>
+          </div>
         </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
 
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
+        <div className="header-right">
+          <span className="environment-tag">LOCAL WORKSPACE</span>
+          <span className="header-divider" aria-hidden="true" />
+          <span className="session-label">Research Mode</span>
         </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
+      </header>
 
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+      <div className="terminal-body">
+        <nav className="navigation" aria-label="Main navigation">
+          <p className="navigation-heading">WORKSPACE</p>
+
+          {WORKSPACES.map((item) => (
+            <button
+              key={item}
+              type="button"
+              className={`nav-button ${workspace === item ? 'active' : ''}`}
+              aria-current={workspace === item ? 'page' : undefined}
+              onClick={() => setWorkspace(item)}
+            >
+              <span className="nav-symbol" aria-hidden="true">
+                {item === 'Markets' ? '◈' :
+                  item === 'Research' ? '◎' :
+                    item === 'Backtesting' ? '▤' : '◇'}
+              </span>
+              {item}
+            </button>
+          ))}
+
+          <div className="navigation-footer">
+            <span className="muted-label">APPLICATION</span>
+            <span>Local research environment</span>
+          </div>
+        </nav>
+
+        <main className="main-content">
+          {workspace === 'Markets' ? (
+            <>
+              <section className="market-toolbar" aria-label="Market controls">
+                <div className="instrument-details">
+                  <span className="instrument-icon" aria-hidden="true">
+                    Au
+                  </span>
+
+                  <div>
+                    <h1>
+                      {selectedSeries?.instrument ?? 'Market Data'}
+                      <span>
+                        {selectedSeries
+                          ? `${selectedSeries.source} / ${selectedSeries.quote_type.toUpperCase()}`
+                          : 'Select a registered series'}
+                      </span>
+                    </h1>
+
+                    <p>
+                      Historical research ·{' '}
+                      {selectedSeries
+                        ? `Feed: ${selectedSeries.feed} · ${selectedSeries.price_unit}`
+                        : 'No series selected'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="toolbar-actions">
+                  <label className="series-selector-label" htmlFor="series-select">
+                    FINANCIAL SERIES
+                  </label>
+
+                  <select
+                    id="series-select"
+                    className="series-select"
+                    aria-label="Financial series"
+                    value={selectedSeriesId ?? ''}
+                    onChange={(event) => changeSeries(event.target.value)}
+                    disabled={
+                      seriesState.status !== 'success' ||
+                      availableSeries.length === 0
+                    }
+                  >
+                    {availableSeries.length === 0 && (
+                      <option value="">No series available</option>
+                    )}
+
+                    {availableSeries.map((series) => (
+                      <option key={series.id} value={series.id}>
+                        {series.instrument} · {series.source} ·{' '}
+                        {series.quote_type.toUpperCase()} · {series.feed}
+                      </option>
+                    ))}
+                  </select>
+
+                  <div
+                    className="timeframe-picker"
+                    role="group"
+                    aria-label="Chart timeframe"
+                  >
+                    {TIMEFRAMES.map((value) => (
+                      <button
+                        key={value}
+                        type="button"
+                        className={timeframe === value ? 'selected' : ''}
+                        aria-pressed={timeframe === value}
+                        onClick={() => changeTimeframe(value)}
+                      >
+                        {value}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              <div className="workspace-grid">
+                <section className="chart-panel" aria-label="Market chart">
+                  <div className="panel-heading">
+                    <div>
+                      <span className="eyebrow">MARKET WORKSPACE</span>
+                      <h2>
+                        {selectedSeries?.instrument ?? 'Historical Market Data'}
+                        <span> · {timeframe}</span>
+                      </h2>
+                    </div>
+                    <span className="neutral-status">Historical data</span>
+                  </div>
+
+                  <div className="chart-placeholder">
+                    <div className="placeholder-content" aria-live="polite">
+                      {seriesState.status === 'loading' && (
+                        <>
+                          <h3>Discovering financial series</h3>
+                          <p>Checking registered instruments and providers.</p>
+                        </>
+                      )}
+
+                      {seriesState.status === 'error' && (
+                        <>
+                          <h3>Series discovery failed</h3>
+                          <p role="alert">{seriesState.message}</p>
+                          <button
+                            className="retry-button"
+                            onClick={retrySeries}
+                            type="button"
+                          >
+                            Retry connection
+                          </button>
+                        </>
+                      )}
+
+                      {seriesState.status === 'success' &&
+                        availableSeries.length === 0 && (
+                          <>
+                            <h3>No registered financial series</h3>
+                            <p>
+                              Register an active financial identity through
+                              the existing backend workflow.
+                            </p>
+                            <button
+                              className="retry-button"
+                              type="button"
+                              onClick={retrySeries}
+                            >
+                              Refresh series
+                            </button>
+                          </>
+                        )}
+
+                      {selectedSeries && candleState.status === 'loading' && (
+                        <>
+                          <h3>Loading historical candles</h3>
+                          <p>
+                            Retrieving complete {timeframe} candles from
+                            PostgreSQL.
+                          </p>
+                        </>
+                      )}
+
+                      {selectedSeries && candleState.status === 'error' && (
+                        <>
+                          <h3>Candle request failed</h3>
+                          <p role="alert">{candleState.message}</p>
+                          <button
+                            className="retry-button"
+                            type="button"
+                            onClick={retryCandles}
+                          >
+                            Retry candle request
+                          </button>
+                        </>
+                      )}
+
+                      {selectedSeries && loadedPage &&
+                        loadedPage.candles.length === 0 && (
+                          <>
+                            <h3>No historical candles available</h3>
+                            <p>
+                              No complete candles were found for the selected
+                              financial series and timeframe.
+                            </p>
+                          </>
+                        )}
+
+                      {selectedSeries && loadedPage &&
+                        loadedPage.candles.length > 0 && (
+                          <>
+                            <div
+                              className="placeholder-symbol"
+                              aria-hidden="true"
+                            >
+                              ◈
+                            </div>
+                            <h3>
+                              {loadedPage.candles.length} candles loaded
+                            </h3>
+                            <p>
+                              Historical candle data is connected.
+                              Candlestick rendering will be added in Phase 5.4.
+                            </p>
+                            <span>
+                              Latest stored complete candle:{' '}
+                              {formatUtcTimestamp(latestStoredTime)}
+                            </span>
+                          </>
+                        )}
+
+                      {seriesState.status === 'idle' && (
+                        <p>Preparing market-data connection.</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="panel-footer">
+                    <span>
+                      Coverage: {loadedPage
+                        ? loadedPage.metadata.coverage_status
+                        : 'Not checked'}
+                    </span>
+                    <span>
+                      {loadedPage
+                        ? `${loadedPage.candles.length} loaded · More history: ${
+                          loadedPage.pagination.has_more ? 'Yes' : 'No'
+                        }`
+                        : 'Timezone: UTC'}
+                    </span>
+                  </div>
+                </section>
+
+                <aside className="research-panel" aria-label="Research tools">
+                  <div className="panel-heading">
+                    <div>
+                      <span className="eyebrow">RESEARCH CENTER</span>
+                      <h2>Market Intelligence</h2>
+                    </div>
+                  </div>
+
+                  <div className="research-section">
+                    <span className="section-index">01 / TECHNICAL ANALYSIS</span>
+                    <h3>Indicators</h3>
+                    <p>
+                      RSI, EMA, MACD, and ATR will be available
+                      in a later phase.
+                    </p>
+                    <span className="pending-label">Planned</span>
+                  </div>
+
+                  <div className="research-section">
+                    <span className="section-index">02 / FUNDAMENTALS</span>
+                    <h3>Economic Events</h3>
+                    <p>Economic news and events are not connected yet.</p>
+                    <span className="pending-label">Planned</span>
+                  </div>
+
+                  <div className="research-section">
+                    <span className="section-index">03 / AI RESEARCH</span>
+                    <h3>Research Reports</h3>
+                    <p>
+                      Evidence-backed AI research will appear in a later phase.
+                    </p>
+                    <span className="pending-label">Planned</span>
+                  </div>
+                </aside>
+              </div>
+            </>
+          ) : (
+            <section className="future-workspace">
+              <span className="eyebrow">MARKETLENS WORKSPACE</span>
+              <h1>{workspace}</h1>
+              <p>
+                This workspace is reserved for a future development phase.
+                No research results or trading signals are available yet.
+              </p>
+              <button type="button" onClick={() => setWorkspace('Markets')}>
+                Return to Markets
+              </button>
+            </section>
+          )}
+        </main>
+      </div>
+
+      <footer className="terminal-statusbar">
+        <span>MARKETLENS AI</span>
+        <span>Historical research only · No live execution</span>
+        <span>UTC</span>
+      </footer>
+    </div>
   )
 }
 
