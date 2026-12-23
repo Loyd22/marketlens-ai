@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import lru_cache
 
 from fastapi import HTTPException
@@ -60,3 +61,21 @@ def get_db_session() -> Iterator[Session]:
         yield session
     finally:
         session.close()
+
+
+@contextmanager
+def read_only_snapshot(
+    session_factory: sessionmaker[Session],
+) -> Iterator[Session]:
+    """Gumagawa ng consistent at read-only PostgreSQL snapshot."""
+
+    # Gumagawa ng dedicated database session para sa analysis.
+    with session_factory() as session:
+        with session.begin():
+            # Itinatakda ang transaction policy bago mag-query.
+            session.execute(
+                text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            )
+
+            # Ibinibigay ang session sa caller habang active ang snapshot.
+            yield session
