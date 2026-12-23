@@ -1,5 +1,7 @@
 """Internal data contracts for the technical analysis engine."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -162,13 +164,15 @@ def get_indicator_id(config: IndicatorConfig) -> str:
 
 @dataclass(frozen=True, slots=True)
 class AnalysisSpec:
-    """Tinutukoy ang output range, cutoff at requested indicators."""
+    """Tinutukoy ang output range, cutoff at requested analysis."""
 
     start: datetime
     end: datetime
     as_of: datetime
 
     indicators: tuple[IndicatorConfig, ...]
+
+    market_structure: bool = False
 
 
 # ============================================================
@@ -284,7 +288,7 @@ type NumericalIndicatorResult = IndicatorResult | MACDResult
 
 @dataclass(frozen=True, slots=True)
 class AnalysisResult:
-    """Kumakatawan sa buong numerical technical analysis result."""
+    """Kumakatawan sa buong technical analysis result."""
 
     series_id: int
     timeframe: Timeframe
@@ -296,5 +300,98 @@ class AnalysisResult:
     indicators: tuple[NumericalIndicatorResult, ...]
 
     availability: AnalysisAvailability
+
+    warnings: tuple[QualityWarning, ...] = ()
+
+    market_structure: MarketStructureResult | None = None
+
+
+# ============================================================
+# Market structure contracts
+# ============================================================
+
+
+class SwingType(StrEnum):
+    """Tinutukoy kung swing high o swing low ang market pivot."""
+
+    HIGH = "high"
+    LOW = "low"
+
+
+@dataclass(frozen=True, slots=True)
+class SwingPoint:
+    """Kumakatawan sa isang confirmed market swing point."""
+
+    swing_type: SwingType
+    price: Decimal
+
+    pivot_open_time: datetime
+    confirmed_at: datetime
+
+
+class SwingClassification(StrEnum):
+    """Tinutukoy ang relasyon ng swing sa naunang swing ng parehong type."""
+
+    INITIAL = "initial"
+
+    HIGHER_HIGH = "hh"
+    LOWER_HIGH = "lh"
+
+    HIGHER_LOW = "hl"
+    LOWER_LOW = "ll"
+
+    EQUAL_HIGH = "equal_high"
+    EQUAL_LOW = "equal_low"
+
+
+@dataclass(frozen=True, slots=True)
+class ClassifiedSwingPoint:
+    """Kumakatawan sa confirmed swing na mayroon nang classification."""
+
+    point: SwingPoint
+    classification: SwingClassification
+
+
+class MarketStructureDirection(StrEnum):
+    """Tinutukoy ang kasalukuyang directional market structure."""
+
+    BULLISH = "bullish"
+    BEARISH = "bearish"
+    UNDETERMINED = "undetermined"
+
+
+class LevelType(StrEnum):
+    """Tinutukoy kung support o resistance ang candidate level."""
+
+    SUPPORT = "support"
+    RESISTANCE = "resistance"
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateLevel:
+    """Kumakatawan sa price level mula sa confirmed historical swing."""
+
+    type: LevelType
+    price: Decimal
+
+    source_pivot_open_time: datetime
+    available_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class MarketStructureResult:
+    """Kumakatawan sa buong market structure analysis result."""
+
+    direction: MarketStructureDirection
+    as_of: datetime
+
+    swings: tuple[ClassifiedSwingPoint, ...]
+    candidate_levels: tuple[CandidateLevel, ...]
+
+    latest_high: ClassifiedSwingPoint | None
+    latest_low: ClassifiedSwingPoint | None
+
+    availability: AnalysisAvailability
+    metadata: CalculationMetadata
 
     warnings: tuple[QualityWarning, ...] = ()

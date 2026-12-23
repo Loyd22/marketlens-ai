@@ -2,10 +2,6 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from app.technical_analysis.engine import (
-    CALCULATION_VERSION,
-    TechnicalAnalysisEngine,
-)
 
 from app.market_data.contracts import Timeframe
 from app.technical_analysis.contracts import (
@@ -21,6 +17,10 @@ from app.technical_analysis.contracts import (
     QualityWarningCode,
     RSIConfig,
     SMAConfig,
+)
+from app.technical_analysis.engine import (
+    CALCULATION_VERSION,
+    TechnicalAnalysisEngine,
 )
 from app.technical_analysis.exceptions import TechnicalAnalysisError
 from app.technical_analysis.indicators.ema import calculate_ema

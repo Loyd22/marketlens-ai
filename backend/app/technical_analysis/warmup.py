@@ -21,13 +21,14 @@ from app.technical_analysis.exceptions import (
 )
 from app.technical_analysis.validation import (
     MAX_WARMUP_CANDLES,
+    validate_analysis_selection,
     validate_indicator_config,
-    validate_indicator_configs,
 )
 
 # ============================================================
 # Warm-up contracts
 # ============================================================
+STRUCTURAL_CONTEXT_CANDLES = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,11 +43,13 @@ class WarmupRequirement:
 
 @dataclass(frozen=True, slots=True)
 class WarmupPlan:
-    """Pinagsamang historical requirements ng requested indicators."""
+    """Pinagsamang historical requirements ng requested analysis."""
 
     requirements: tuple[WarmupRequirement, ...]
 
     shared_warmup_candles: int
+
+    structure_context_candles: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,10 +140,15 @@ def get_warmup_candles(
 
 def build_warmup_plan(
     configs: tuple[IndicatorConfig, ...],
+    *,
+    market_structure: bool = False,
 ) -> WarmupPlan:
-    """Gumagawa ng combined warm-up plan para sa lahat ng indicators."""
+    """Gumagawa ng shared historical retrieval plan para sa analysis."""
 
-    validate_indicator_configs(configs)
+    validate_analysis_selection(
+        configs,
+        market_structure=market_structure,
+    )
 
     requirements = tuple(
         WarmupRequirement(
@@ -151,9 +159,17 @@ def build_warmup_plan(
         for config in configs
     )
 
-    # Pinakamalaking requirement lamang ang kailangang i-retrieve.
+    numerical_warmup = max(
+        (requirement.warmup_candles for requirement in requirements),
+        default=0,
+    )
+
+    structure_context = STRUCTURAL_CONTEXT_CANDLES if market_structure else 0
+
+    # Pinakamalaking historical requirement lamang ang ire-retrieve.
     shared_warmup_candles = max(
-        requirement.warmup_candles for requirement in requirements
+        numerical_warmup,
+        structure_context,
     )
 
     if shared_warmup_candles > MAX_WARMUP_CANDLES:
@@ -162,6 +178,7 @@ def build_warmup_plan(
     return WarmupPlan(
         requirements=requirements,
         shared_warmup_candles=shared_warmup_candles,
+        structure_context_candles=structure_context,
     )
 
 
@@ -170,29 +187,22 @@ def build_warmup_plan(
 # ============================================================
 
 
-def select_calculation_window(
+def _select_window(
     dataset: AnalysisDataset,
     spec: AnalysisSpec,
-    config: IndicatorConfig,
+    warmup_requested: int,
 ) -> CalculationWindow:
-    """Pinipili ang sariling warm-up at output candles ng indicator.
-
-    Dapat validated na ang dataset at spec bago tawagin ito.
-    Gamitin muna ang validate_analysis_inputs() sa engine.
-    """
-
-    warmup_requested = get_warmup_candles(config)
+    """Pinipili ang preceding history at requested output candles."""
 
     candles = dataset.candles
 
-    # Hanapin ang unang candle sa requested output range.
     output_start_index = bisect_left(
         candles,
         spec.start,
         key=lambda candle: candle.open_time,
     )
 
-    # Walang kailangang i-calculate kapag walang output candles.
+    # Walang calculation kapag walang requested output candles.
     if output_start_index == len(candles):
         return CalculationWindow(
             candles=(),
@@ -200,7 +210,6 @@ def select_calculation_window(
             warmup_used=0,
         )
 
-    # Kunin lamang ang preceding history na kailangan ng indicator.
     calculation_start_index = max(
         0,
         output_start_index - warmup_requested,
@@ -214,4 +223,31 @@ def select_calculation_window(
         candles=calculation_candles,
         warmup_requested=warmup_requested,
         warmup_used=warmup_used,
+    )
+
+
+def select_calculation_window(
+    dataset: AnalysisDataset,
+    spec: AnalysisSpec,
+    config: IndicatorConfig,
+) -> CalculationWindow:
+    """Pinipili ang independent window ng numerical indicator."""
+
+    return _select_window(
+        dataset,
+        spec,
+        get_warmup_candles(config),
+    )
+
+
+def select_structure_window(
+    dataset: AnalysisDataset,
+    spec: AnalysisSpec,
+) -> CalculationWindow:
+    """Pinipili ang bounded historical context ng market structure."""
+
+    return _select_window(
+        dataset,
+        spec,
+        STRUCTURAL_CONTEXT_CANDLES,
     )

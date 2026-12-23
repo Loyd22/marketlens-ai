@@ -1,7 +1,5 @@
 from collections.abc import Iterable
 
-from app.technical_analysis.quality import build_window_warnings
-
 from app.technical_analysis.contracts import (
     AnalysisAvailability,
     AnalysisDataset,
@@ -9,6 +7,7 @@ from app.technical_analysis.contracts import (
     AnalysisSpec,
     ATRConfig,
     CalculationMetadata,
+    ClassifiedSwingPoint,
     EMAConfig,
     IndicatorConfig,
     IndicatorPoint,
@@ -16,12 +15,15 @@ from app.technical_analysis.contracts import (
     MACDConfig,
     MACDPoint,
     MACDResult,
+    MarketStructureDirection,
+    MarketStructureResult,
     NumericalIndicatorResult,
     QualityWarning,
     QualityWarningCode,
     RSIConfig,
     SinglePeriodConfig,
     SMAConfig,
+    SwingType,
     get_indicator_id,
 )
 from app.technical_analysis.exceptions import (
@@ -32,6 +34,16 @@ from app.technical_analysis.indicators.ema import calculate_ema
 from app.technical_analysis.indicators.macd import calculate_macd
 from app.technical_analysis.indicators.rsi import calculate_rsi
 from app.technical_analysis.indicators.sma import calculate_sma
+from app.technical_analysis.market_structure import (
+    MIN_SWING_CANDLES,
+    classify_market_structure,
+    classify_swing_points,
+    detect_swing_points,
+)
+from app.technical_analysis.quality import build_window_warnings
+from app.technical_analysis.support_resistance import (
+    derive_candidate_levels,
+)
 from app.technical_analysis.validation import (
     get_timeframe_duration,
     validate_analysis_inputs,
@@ -39,6 +51,7 @@ from app.technical_analysis.validation import (
 from app.technical_analysis.warmup import (
     CalculationWindow,
     select_calculation_window,
+    select_structure_window,
 )
 
 CALCULATION_VERSION = "1.0.0"
@@ -72,10 +85,14 @@ def _get_availability(
 
 def _get_overall_availability(
     results: tuple[NumericalIndicatorResult, ...],
+    structure: MarketStructureResult | None = None,
 ) -> AnalysisAvailability:
-    """Pinagsasama ang availability ng lahat ng requested indicators."""
+    """Pinagsasama ang availability ng lahat ng requested components."""
 
     statuses = {result.availability for result in results}
+
+    if structure is not None:
+        statuses.add(structure.availability)
 
     if not statuses or statuses == {AnalysisAvailability.NO_DATA}:
         return AnalysisAvailability.NO_DATA
@@ -97,7 +114,7 @@ class TechnicalAnalysisEngine:
         dataset: AnalysisDataset,
         spec: AnalysisSpec,
     ) -> AnalysisResult:
-        """Nagva-validate, nagkakalkula, at bumubuo ng analysis result."""
+        """Kinakalkula ang lahat ng requested technical analysis components."""
 
         validate_analysis_inputs(dataset, spec)
 
@@ -110,7 +127,15 @@ class TechnicalAnalysisEngine:
             for config in spec.indicators
         )
 
-        # Walang authoritative provider coverage sa domain input.
+        structure = None
+
+        # Optional execution ng market structure analysis.
+        if spec.market_structure:
+            structure = self._calculate_market_structure(
+                dataset,
+                spec,
+            )
+
         warnings = [
             QualityWarning(
                 code=QualityWarningCode.COVERAGE_UNVERIFIED,
@@ -124,7 +149,9 @@ class TechnicalAnalysisEngine:
         for result in indicator_results:
             warnings.extend(result.warnings)
 
-        # Tinatanggal ang duplicate quality warnings.
+        if structure is not None:
+            warnings.extend(structure.warnings)
+
         unique_warnings = tuple(dict.fromkeys(warnings))
 
         return AnalysisResult(
@@ -134,8 +161,12 @@ class TechnicalAnalysisEngine:
             end=spec.end,
             as_of=spec.as_of,
             indicators=indicator_results,
-            availability=_get_overall_availability(indicator_results),
+            availability=_get_overall_availability(
+                indicator_results,
+                structure,
+            ),
             warnings=unique_warnings,
+            market_structure=structure,
         )
 
     def _calculate_indicator(
@@ -175,6 +206,110 @@ class TechnicalAnalysisEngine:
             config,
             metadata,
             warnings,
+        )
+
+    def _calculate_market_structure(
+        self,
+        dataset: AnalysisDataset,
+        spec: AnalysisSpec,
+    ) -> MarketStructureResult:
+        """Pinagsasama ang swing, structure, at candidate level calculations."""
+
+        window = select_structure_window(
+            dataset,
+            spec,
+        )
+
+        metadata = self._build_metadata(
+            window,
+            spec,
+        )
+
+        warnings = build_window_warnings(
+            window,
+            dataset.timeframe,
+            "market_structure",
+        )
+
+        # Walang output candles sa requested range.
+        if not window.output_candles:
+            return MarketStructureResult(
+                direction=MarketStructureDirection.UNDETERMINED,
+                as_of=spec.as_of,
+                swings=(),
+                candidate_levels=(),
+                latest_high=None,
+                latest_low=None,
+                availability=AnalysisAvailability.NO_DATA,
+                metadata=metadata,
+                warnings=warnings,
+            )
+
+        structure_dataset = AnalysisDataset(
+            series_id=dataset.series_id,
+            timeframe=dataset.timeframe,
+            candles=window.candles,
+        )
+
+        # Step 1: Detect confirmed historical swing points.
+        raw_swings = detect_swing_points(
+            structure_dataset,
+            as_of=spec.as_of,
+        )
+
+        # Step 2: Classify swings bilang HH, HL, LH, LL, at iba pa.
+        classified_swings = classify_swing_points(
+            raw_swings,
+        )
+
+        # Step 3: Tinutukoy ang current market structure.
+        direction = classify_market_structure(
+            classified_swings,
+        )
+
+        # Step 4: Gumagawa ng candidate support at resistance levels.
+        candidate_levels = derive_candidate_levels(
+            raw_swings,
+            as_of=spec.as_of,
+        )
+
+        latest_high: ClassifiedSwingPoint | None = None
+        latest_low: ClassifiedSwingPoint | None = None
+
+        # Kinukuha ang latest confirmed high at low bilang evidence.
+        for swing in reversed(classified_swings):
+            if swing.point.swing_type == SwingType.HIGH and latest_high is None:
+                latest_high = swing
+
+            elif swing.point.swing_type == SwingType.LOW and latest_low is None:
+                latest_low = swing
+
+            if latest_high is not None and latest_low is not None:
+                break
+
+        # Output swing markers lamang sa requested chart range.
+        visible_swings = tuple(
+            swing
+            for swing in classified_swings
+            if spec.start <= swing.point.pivot_open_time < spec.end
+        )
+
+        # Available ang assessment kapag sapat para sa swing detection.
+        if len(window.candles) < MIN_SWING_CANDLES:
+            availability = AnalysisAvailability.INSUFFICIENT_HISTORY
+        else:
+            availability = AnalysisAvailability.AVAILABLE
+
+        return MarketStructureResult(
+            direction=direction,
+            as_of=spec.as_of,
+            swings=visible_swings,
+            candidate_levels=candidate_levels,
+            latest_high=latest_high,
+            latest_low=latest_low,
+            availability=availability,
+            metadata=metadata,
+            warnings=warnings,
         )
 
     @staticmethod

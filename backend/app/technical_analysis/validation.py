@@ -345,6 +345,24 @@ def validate_indicator_configs(
         seen.add(indicator_id)
 
 
+def validate_analysis_selection(
+    configs: tuple[IndicatorConfig, ...],
+    *,
+    market_structure: bool,
+) -> None:
+    """Sinisiguro na may valid na requested analysis component."""
+
+    if type(market_structure) is not bool:
+        raise InvalidAnalysisSpecError("market_structure must be a boolean.")
+
+    # Allowed ang structure-only request.
+    if market_structure and isinstance(configs, tuple) and not configs:
+        return
+
+    # Existing validation para sa numerical indicators.
+    validate_indicator_configs(configs)
+
+
 # ============================================================
 # Analysis specification validation
 # ============================================================
@@ -396,7 +414,10 @@ def validate_analysis_spec(
     if not spec.start <= spec.as_of <= spec.end:
         raise InvalidAnalysisSpecError("as_of must be within the analysis range")
 
-    validate_indicator_configs(spec.indicators)
+    validate_analysis_selection(
+        spec.indicators,
+        market_structure=spec.market_structure,
+    )
 
 
 # ============================================================
