@@ -1101,3 +1101,156 @@
     min-height: 280px;
   }
 }
+
+
+/* Container para sa interactive indicator controls. */
+.indicator-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+  margin-bottom: 16px;
+}
+
+.indicator-controls-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.indicator-controls-heading h3 {
+  margin: 0;
+}
+
+/* Reset button para sa approved default settings. */
+.indicator-reset-button {
+  padding: 5px 10px;
+  border: 1px solid #354255;
+  border-radius: 5px;
+  background: #172331;
+  color: #9caabb;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.indicator-reset-button:hover:not(:disabled) {
+  border-color: #59c5b9;
+  color: #d5e5e7;
+}
+
+.indicator-reset-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Pinagsasama ang related indicator checkboxes. */
+.indicator-selection {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.indicator-selection legend {
+  margin-bottom: 8px;
+  padding: 0;
+  color: #9caabb;
+  font-size: 11px;
+}
+
+/* Bawat indicator row at status. */
+.indicator-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px 0;
+  border-bottom: 1px solid #202c3b;
+}
+
+.indicator-option-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: #d5dde5;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.indicator-option-label input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #36b8a6;
+}
+
+.indicator-color-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+}
+
+/* Kulay ng indicator availability status. */
+.indicator-option-status {
+  color: #9caabb;
+  font-size: 10px;
+}
+
+.indicator-option-status[data-status='Available'] {
+  color: #36b8a6;
+}
+
+.indicator-option-status[data-status='Calculating'] {
+  color: #38bdf8;
+}
+
+.indicator-option-status[data-status='Partially available'],
+.indicator-option-status[data-status='Insufficient history'] {
+  color: #f59e0b;
+}
+
+.indicator-option-status[data-status='Analysis failed'] {
+  color: #e06b75;
+}
+
+/* Nagpapakita ng dami ng warm-up candles na ginamit. */
+.indicator-warmup {
+  width: 100%;
+  padding-left: 22px;
+  color: #8796a8;
+  font-size: 10px;
+}
+
+/* Summary ng verified technical analysis. */
+.technical-analysis-summary {
+  padding: 10px 0;
+  border-top: 1px solid #202c3b;
+}
+
+/* Collapsible warnings para hindi humaba nang sobra ang sidebar. */
+.analysis-quality-warnings {
+  margin-top: 10px;
+  color: #f59e0b;
+  font-size: 12px;
+}
+
+.analysis-quality-warnings summary {
+  cursor: pointer;
+}
+
+.analysis-quality-warnings ul {
+  max-height: 180px;
+  overflow-y: auto;
+  padding-left: 18px;
+}
+
+.indicator-option-label input:focus-visible,
+.indicator-reset-button:focus-visible {
+  outline: 2px solid #59c5b9;
+  outline-offset: 3px;
+}

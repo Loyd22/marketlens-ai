@@ -49,8 +49,11 @@ class MarketDataQueryService:
         )
 
     @staticmethod
-    def _to_candle_response(candle: MarketCandle) -> CandleResponse:
-        """Convert a stored canonical candle into a validated API candle."""
+    def _to_candle_response(
+        candle: MarketCandle,
+    ) -> CandleResponse:
+        """Kino-convert ang canonical database candle sa API response."""
+
         return CandleResponse(
             open_time=candle.open_time,
             open=candle.open,
@@ -59,6 +62,7 @@ class MarketDataQueryService:
             close=candle.close,
             volume=candle.volume,
             is_complete=candle.is_complete,
+            revision_number=candle.current_revision_number,
         )
 
     def get_series_metadata(

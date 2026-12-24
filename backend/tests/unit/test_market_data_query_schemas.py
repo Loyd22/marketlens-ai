@@ -45,6 +45,7 @@ def valid_candle(**overrides: object) -> dict[str, object]:
         "close": Decimal("2732.70000000"),
         "volume": None,
         "is_complete": True,
+        "revision_number": 1,
     }
     data.update(overrides)
     return data
@@ -330,3 +331,38 @@ def test_empty_page_preserves_unavailable_metadata() -> None:
     assert payload["candles"] == []
     assert payload["pagination"]["next_before"] is None
     assert payload["metadata"]["latest_available_open_time"] is None
+
+
+def test_candle_preserves_revision_number() -> None:
+    """Tinitiyak na kasama ang actual revision number sa JSON response."""
+
+    candle = CandleResponse(**valid_candle(revision_number=3))
+
+    payload = json.loads(candle.model_dump_json())
+
+    assert candle.revision_number == 3
+    assert payload["revision_number"] == 3
+
+
+@pytest.mark.parametrize(
+    "revision_number",
+    [0, -1, True, "1", 1.5, None],
+)
+def test_rejects_invalid_candle_revision_number(
+    revision_number,
+) -> None:
+    """Tinitiyak na positive integer lamang ang valid revision number."""
+
+    with pytest.raises(ValidationError):
+        CandleResponse(**valid_candle(revision_number=revision_number))
+
+
+def test_candle_requires_revision_number() -> None:
+    """Tinitiyak na hindi nag-iimbento ang schema ng revision number."""
+
+    data = valid_candle()
+
+    data.pop("revision_number")
+
+    with pytest.raises(ValidationError):
+        CandleResponse(**data)

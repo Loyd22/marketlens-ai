@@ -164,6 +164,8 @@ def test_http_latest_page_reads_real_postgresql(
     assert payload["series"]["quote_type"] == "bid"
     assert payload["pagination"]["has_more"] is True
     assert payload["candles"][0]["open"] == "2703.00000000"
+    # Tinitiyak na galing sa stored database candle ang revision metadata.
+    assert all(candle["revision_number"] == 1 for candle in payload["candles"])
     assert payload["candles"][0]["volume"] is None
 
     # The incomplete candle at hour 6 must not affect freshness.

@@ -19,6 +19,7 @@ export interface SeriesMetadata {
 }
 
 // Preserve exact API financial values until chart visualization.
+// Nagpe-preserve ng exact financial data at candle revision.
 export interface HistoricalCandle {
   open_time: string
   open: string
@@ -27,6 +28,7 @@ export interface HistoricalCandle {
   close: string
   volume: string | null
   is_complete: boolean
+  revision_number: number
 }
 
 // Describe whether the user can request an older historical page.

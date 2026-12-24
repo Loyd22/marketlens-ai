@@ -96,6 +96,11 @@ class CandleResponse(BaseModel):
     close: Decimal = Field(gt=0)
     volume: Decimal | None = Field(default=None, ge=0)
     is_complete: bool
+    # Tinutukoy ang kasalukuyang stored revision ng candle.
+    revision_number: int = Field(
+        ge=1,
+        strict=True,
+    )
 
     @field_validator("open_time")
     @classmethod

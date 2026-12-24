@@ -1,4 +1,3 @@
-
 /** HTTP client for the read-only MarketLens market-data API. */
 
 import type {
@@ -17,11 +16,11 @@ const API_PATH = '/api/v1/market-data'
 const TIMEFRAMES = ['M1', 'M5', 'M15', 'H1', 'H4', 'D1']
 const QUOTE_TYPES = ['bid', 'ask', 'mid']
 
-
 // Represent API failures with an optional HTTP status code.
 export class MarketDataApiError extends Error {
   readonly status: number | null
 
+  // Initialize the API error message and HTTP status.
   constructor(message: string, status: number | null = null) {
     super(message)
     this.name = 'MarketDataApiError'
@@ -29,9 +28,8 @@ export class MarketDataApiError extends Error {
   }
 }
 
-
 // Check whether a JSON value can safely be inspected as an object.
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -41,7 +39,7 @@ function isDecimalString(value: unknown): value is string {
 }
 
 // Require an ISO timestamp with an explicit timezone.
-function isAwareTimestamp(value: unknown): value is string {
+export function isAwareTimestamp(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     /(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
@@ -50,7 +48,7 @@ function isAwareTimestamp(value: unknown): value is string {
 }
 
 // Reject malformed series identity responses before exposing them to React.
-function isSeriesMetadata(value: unknown): value is SeriesMetadata {
+export function isSeriesMetadata(value: unknown): value is SeriesMetadata {
   return (
     isRecord(value) &&
     Number.isSafeInteger(value.id) &&
@@ -67,8 +65,10 @@ function isSeriesMetadata(value: unknown): value is SeriesMetadata {
   )
 }
 
-// Check the financial fields needed by future candlestick rendering.
-function isHistoricalCandle(value: unknown): value is HistoricalCandle {
+// Vina-validate ang stored candle at actual revision metadata.
+function isHistoricalCandle(
+  value: unknown,
+): value is HistoricalCandle {
   return (
     isRecord(value) &&
     isAwareTimestamp(value.open_time) &&
@@ -76,8 +76,14 @@ function isHistoricalCandle(value: unknown): value is HistoricalCandle {
     isDecimalString(value.high) &&
     isDecimalString(value.low) &&
     isDecimalString(value.close) &&
-    (value.volume === null || isDecimalString(value.volume)) &&
-    typeof value.is_complete === 'boolean'
+    (
+      value.volume === null ||
+      isDecimalString(value.volume)
+    ) &&
+    typeof value.is_complete === 'boolean' &&
+    typeof value.revision_number === 'number' &&
+    Number.isSafeInteger(value.revision_number) &&
+    value.revision_number >= 1
   )
 }
 

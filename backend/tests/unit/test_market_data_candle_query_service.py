@@ -43,8 +43,10 @@ def make_candle(
     hour: int,
     *,
     volume: Decimal | None = None,
+    revision_number: int = 1,
 ) -> SimpleNamespace:
-    """Build one valid canonical candle with exact decimal prices."""
+    """Gumagawa ng sample canonical candle na may revision metadata."""
+
     price = Decimal("2700.00000000") + Decimal(hour)
 
     return SimpleNamespace(
@@ -55,6 +57,7 @@ def make_candle(
         close=price + Decimal("1.00000000"),
         volume=volume,
         is_complete=True,
+        current_revision_number=revision_number,
     )
 
 
@@ -298,3 +301,23 @@ def test_impossible_empty_page_is_rejected(
                 timeframe="H1",
             )
         )
+
+
+def test_candle_response_preserves_stored_revision(
+    service: MarketDataQueryService,
+) -> None:
+    """Tinitiyak na ginagamit ang actual stored candle revision."""
+
+    service._candle_repository.list_complete_page.return_value = (
+        [make_candle(0, revision_number=3)],
+        False,
+    )
+
+    result = service.get_candle_page(
+        query=CandleQueryParams(
+            series_id=1,
+            timeframe="H1",
+        )
+    )
+
+    assert result.candles[0].revision_number == 3

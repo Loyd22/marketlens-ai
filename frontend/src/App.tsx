@@ -7,6 +7,33 @@ import type { ChartCandle } from './utils/chartCandles'
 import { HistoricalRefreshPanel } from './components/market/HistoricalRefreshPanel'
 
 import { MarketDataStatus } from './components/market/MarketDataStatus'
+import { useTechnicalAnalysis } from './hooks/useTechnicalAnalysis'
+
+import {
+  IndicatorControls,
+} from './components/market/IndicatorControls'
+
+import {
+  DEFAULT_INDICATOR_SELECTION,
+  buildIndicatorRequests,
+} from './utils/indicatorSettings'
+
+import type {
+  IndicatorSelection,
+  IndicatorSelectionKey,
+} from './utils/indicatorSettings'
+
+import {
+  buildMovingAverageOverlays,
+} from './utils/movingAverageOverlays'
+import { buildIndicatorPanes } from './utils/indicatorPanes'
+import {
+  buildMarketStructureOverlays,
+} from './utils/marketStructureOverlays'
+
+import {
+  MarketStructureStatus,
+} from './components/market/MarketStructureStatus'
 
 import {
   fetchMarketCandles,
@@ -94,6 +121,12 @@ function App() {
   const [workspace, setWorkspace] = useState<Workspace>('Markets')
   const [timeframe, setTimeframe] = useState<Timeframe>('H1')
   const [selectedSeriesId, setSelectedSeriesId] = useState<number | null>(null)
+
+  // Naglalaman ng kasalukuyang indicator selection ng user.
+  const [indicatorSelection, setIndicatorSelection] =
+    useState<IndicatorSelection>(
+      () => ({ ...DEFAULT_INDICATOR_SELECTION }),
+    )
 
   const [seriesState, setSeriesState] =
     useState<LoadState<SeriesMetadata[]>>({ status: 'idle' })
@@ -359,6 +392,143 @@ function App() {
     }
   }, [activePage])
 
+  // Binubuo ang indicator requests mula sa kasalukuyang selection.
+  const selectedIndicators = useMemo(
+    () => buildIndicatorRequests(indicatorSelection),
+    [indicatorSelection],
+  )
+
+  // Tinutukoy kung may analysis feature na enabled.
+  const hasSelectedAnalysis =
+    selectedIndicators.length > 0 ||
+    indicatorSelection.marketStructure
+
+  // Kumukuha ng verified analysis ayon sa pinili ng user.
+  const {
+    state: analysisState,
+    retry: retryAnalysis,
+  } = useTechnicalAnalysis({
+    page:
+      workspace === 'Markets' && !chartResult.error
+        ? activePage
+        : null,
+    indicators: selectedIndicators,
+    marketStructure: indicatorSelection.marketStructure,
+  })
+
+  // Kinukuha lamang ang analysis na pumasa sa verification.
+  const verifiedAnalysis =
+    analysisState.status === 'success'
+      ? analysisState.data
+      : null
+
+  // Kino-convert ang analysis sa display-ready chart overlays.
+  const movingAverageResult = useMemo(() => {
+    if (!verifiedAnalysis) {
+      return {
+        overlays: [],
+        error: null,
+      }
+    }
+
+    try {
+      return {
+        overlays: buildMovingAverageOverlays(
+          verifiedAnalysis,
+          chartResult.data,
+        ),
+        error: null,
+      }
+    } catch (error) {
+      return {
+        overlays: [],
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Moving average overlays could not be displayed.',
+      }
+    }
+  }, [verifiedAnalysis, chartResult.data])
+
+  // Inihahanda ang native indicator panes mula sa verified analysis lamang.
+  const indicatorPaneResult = useMemo(() => {
+    if (!verifiedAnalysis) {
+      return { panes: [], error: null }
+    }
+
+    try {
+      return {
+        panes: buildIndicatorPanes(verifiedAnalysis, chartResult.data),
+        error: null,
+      }
+    } catch (error) {
+      return {
+        panes: [],
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Indicator panes could not be displayed.',
+      }
+    }
+  }, [verifiedAnalysis, chartResult.data])
+
+  // Kino-convert ang verified market structure sa chart overlays.
+  const marketStructureResult = useMemo(() => {
+    if (!verifiedAnalysis) {
+      return {
+        overlays: {
+          markers: [],
+          levels: [],
+        },
+        error: null,
+      }
+    }
+
+    try {
+      return {
+        overlays: buildMarketStructureOverlays(
+          verifiedAnalysis,
+          chartResult.data,
+        ),
+        error: null,
+      }
+    } catch (error) {
+      return {
+        overlays: {
+          markers: [],
+          levels: [],
+        },
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Market structure could not be displayed.',
+      }
+    }
+  }, [verifiedAnalysis, chartResult.data])
+
+  // Ina-update ang indicator na pinili ng user.
+  function changeIndicatorSelection(
+    key: IndicatorSelectionKey,
+    enabled: boolean,
+  ): void {
+    setIndicatorSelection((current) => {
+      if (current[key] === enabled) {
+        return current
+      }
+
+      return {
+        ...current,
+        [key]: enabled,
+      }
+    })
+  }
+
+  // Ibinabalik ang indicator selection sa approved defaults.
+  function resetIndicatorSelection(): void {
+    setIndicatorSelection({
+      ...DEFAULT_INDICATOR_SELECTION,
+    })
+  }
 
   return (
     <div className="terminal">
@@ -547,17 +717,29 @@ function App() {
                           Latest stored: {formatUtcTimestamp(latestStoredTime)}
                         </span>
                       </div>
-                      <div className="chart-canvas">
-                        <CandlestickChart
-                          key={`${activePage.series.id}-${activePage.timeframe}`}
-                          candles={chartResult.data}
-                          hasMore={activePage.pagination.has_more}
-                          loadingOlder={loadingOlder}
-                          autoLoadEnabled={!olderError}
-                          pricePrecision={pricePrecision}
-                          onLoadOlder={() => { void loadOlderCandles() }}
-                        />
-                      </div>
+                      <div
+                        className="chart-canvas"
+                        style={
+                          indicatorPaneResult.panes.length > 0
+                            ? { minHeight: 420 + indicatorPaneResult.panes.length * 160 }
+                            : undefined
+                        }
+                      >
+                      <CandlestickChart
+                        key={`${activePage.series.id}-${activePage.timeframe}`}
+                        candles={chartResult.data}
+                        movingAverageOverlays={movingAverageResult.overlays}
+                        indicatorPanes={indicatorPaneResult.panes}
+                        marketStructureOverlays={marketStructureResult.overlays}
+                        hasMore={activePage.pagination.has_more}
+                        loadingOlder={loadingOlder}
+                        autoLoadEnabled={!olderError}
+                        pricePrecision={pricePrecision}
+                        onLoadOlder={() => {
+                          void loadOlderCandles()
+                        }}
+                      />
+                    </div>
                       <div className="history-status" aria-live="polite">
                         {loadingOlder && <span>Loading older candles…</span>}
                         {olderError && (
@@ -712,12 +894,121 @@ function App() {
 
                   <div className="research-section">
                     <span className="section-index">01 / TECHNICAL ANALYSIS</span>
-                    <h3>Indicators</h3>
-                    <p>
-                      RSI, EMA, MACD, and ATR will be available
-                      in a later phase.
-                    </p>
-                    <span className="pending-label">Planned</span>
+
+                    <IndicatorControls
+                      selection={indicatorSelection}
+                      analysisState={analysisState}
+                      onChange={changeIndicatorSelection}
+                      onReset={resetIndicatorSelection}
+                    />
+
+                    {!hasSelectedAnalysis && (
+                      <p role="status">
+                        No indicators selected.
+                        Historical candles remain visible.
+                      </p>
+                    )}
+
+                    {hasSelectedAnalysis &&
+                      analysisState.status === 'idle' && (
+                        <p role="status">Waiting for historical candles.</p>
+                      )}
+
+                    {analysisState.status === 'loading' && (
+                      <p role="status">
+                        Calculating and verifying technical analysis...
+                      </p>
+                    )}
+
+                    {analysisState.status === 'success' && (
+                      <div className="technical-analysis-summary">
+                        <p role="status">Technical analysis verified.</p>
+
+                        <p>
+                          Analyzed candles:{' '}
+                          {analysisState.data.provenance.output_candle_count}
+                        </p>
+
+                        <p>
+                          Overall availability:{' '}
+                          {analysisState.data.data_quality.availability.replace(
+                            /_/g,
+                            ' ',
+                          )}
+                        </p>
+
+                        <p>
+                          Analysis cutoff:{' '}
+                          {formatUtcTimestamp(
+                            analysisState.data.analysis_range.as_of,
+                          )}
+                        </p>
+
+                        <p>Dataset fingerprint matched.</p>
+
+                        {analysisState.data.data_quality.warnings.length > 0 && (
+                          <details className="analysis-quality-warnings">
+                            <summary>
+                              Data quality warnings (
+                              {analysisState.data.data_quality.warnings.length})
+                            </summary>
+
+                            <ul>
+                              {analysisState.data.data_quality.warnings.map(
+                                (warning, index) => (
+                                  <li key={`${warning.code}-${index}`}>
+                                    <strong>
+                                      {warning.code.replace(/_/g, ' ')}
+                                    </strong>
+
+                                    <p>{warning.message}</p>
+                                  </li>
+                                ),
+                              )}
+                            </ul>
+                          </details>
+                        )}
+                      </div>
+                    )}
+
+                    {analysisState.status === 'error' && (
+                      <>
+                        <p role="alert">{analysisState.message}</p>
+
+                        <button
+                          type="button"
+                          className="retry-button"
+                          onClick={
+                            analysisState.kind === 'mismatch'
+                              ? retryCandles
+                              : retryAnalysis
+                          }
+                        >
+                          {analysisState.kind === 'mismatch'
+                            ? 'Refresh Chart'
+                            : 'Retry Analysis'}
+                        </button>
+                      </>
+                    )}
+
+                    {movingAverageResult.error && (
+                      <p role="alert">{movingAverageResult.error}</p>
+                    )}
+
+                    {indicatorPaneResult.error && (
+                      <p role="alert">{indicatorPaneResult.error}</p>
+                    )}
+
+                    {marketStructureResult.error && (
+                      <p role="alert">{marketStructureResult.error}</p>
+                    )}
+
+                    {indicatorSelection.marketStructure &&
+                      verifiedAnalysis?.market_structure && (
+                        <MarketStructureStatus
+                          structure={verifiedAnalysis.market_structure}
+                        />
+                      )}
                   </div>
 
                   <div className="research-section">

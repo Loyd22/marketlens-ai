@@ -52,6 +52,7 @@ def make_page() -> CandlePageResponse:
                 close=Decimal("2702.50000000"),
                 volume=None,
                 is_complete=True,
+                revision_number=2,
             )
         ],
         pagination=PaginationMetadata(
@@ -140,6 +141,7 @@ def test_candles_return_exact_financial_json(
     assert payload["series"]["instrument"] == "XAU/USD"
     assert payload["timeframe"] == "H1"
     assert payload["candles"][0]["open"] == "2700.10000000"
+    assert payload["candles"][0]["revision_number"] == 2
     assert payload["candles"][0]["volume"] is None
     assert payload["candles"][0]["open_time"] == "2026-11-01T10:00:00Z"
     assert payload["pagination"]["has_more"] is False
