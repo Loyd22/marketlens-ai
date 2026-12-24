@@ -6,17 +6,17 @@
 
 MarketLens AI is a personal-use, locally hosted research and decision-support application for Gold (XAU/USD). It is being developed incrementally as a complete, maintainable trading research platform and as an AI/software engineering portfolio project.
 
-The planned system combines historical market data, technical indicators, economic news, evidence-backed AI research, strategy backtesting, and machine learning experiments.
+The system is being built to combine historical market data, technical indicators, economic news, evidence-backed AI research, strategy backtesting, and machine learning experiments.
 
 The goal is to help users make informed trading decisions through reliable data, deterministic calculations, and structured AI-assisted research.
 
 **MarketLens AI does not execute live trades automatically.**
 
-**Current development status:** Phase 5 — TradingView-Style Dashboard implemented; final documentation, regression verification, and phase handoff are in progress. Phase 6 — Technical Analysis Engine is next after closure.
+**Current development status:** Phase 6 — Technical Analysis Engine implemented; development and regression verification reported complete, with final documentation, Git checkpoint, and phase handoff in progress. Phase 7 — Economic News & Market Context is next after closure.
 
-> **Implemented:** FastAPI and React/Vite foundations; local PostgreSQL and Alembic; historical Dukascopy ingestion, normalization, transactional persistence, revisions, idempotency, downloader CLI, leases, recovery, and auditing; read-only market-data query APIs; TradingView Lightweight Charts; timeframes and older-candle pagination; one-command local startup; dashboard historical refresh registration, dedicated worker, progress monitoring and active-operation lookup; market-data status, estimated freshness, and error/retry UX.
+> **Implemented:** FastAPI and React/Vite foundations; local PostgreSQL and Alembic; historical Dukascopy ingestion, normalization, transactional persistence, revisions, idempotency, downloader CLI, leases, recovery, and auditing; read-only market-data query APIs; TradingView Lightweight Charts; timeframes and older-candle pagination; one-command local startup; dashboard historical refresh registration, dedicated worker, progress monitoring and active-operation lookup; market-data status, estimated freshness, and error/retry UX; deterministic SMA, EMA, RSI, MACD, ATR, confirmed market structure, candidate support/resistance levels, data-quality and warm-up policies, versioned dataset fingerprints, a read-only analysis API, and integrated chart overlays and indicator panes.
 >
-> **Planned:** Deterministic technical indicators, economic news, LLM-backed research, LangGraph orchestration, MCP research tools, strategy backtesting, ML forecasting, and integrated research reporting.
+> **Planned:** Economic news, LLM-backed research, LangGraph orchestration, MCP research tools, strategy backtesting, ML forecasting, and integrated research reporting.
 
 ## Trading Research Dashboard — Phase 5
 
@@ -99,9 +99,89 @@ The API does not perform a provider download within the HTTP request. The worker
 
 The historical downloader supports supervised, bounded imports; Phase 5 adds a separate local worker for dashboard-registered operations. Full ten-year provider availability, complete coverage, and unrestricted unattended downloading have not been established.
 
-## Planned Features
+## Technical Analysis Engine — Phase 6
 
-- Calculate deterministic technical indicators: RSI, EMA, SMA, MACD, ATR, and market-structure signals.
+Phase 6 converts stored historical candles into deterministic quantitative evidence. The engine is independent of the AI model, does not contact a market-data provider, and does not create trading orders or recommendations.
+
+### Implemented Indicators
+
+| Indicator | Default configuration | Purpose |
+|---|---|---|
+| SMA | 20 periods | Arithmetic average of closing prices |
+| EMA | 20 periods | Moving average with greater weight on recent prices |
+| RSI | 14 periods | Momentum measured using Wilder-smoothed gains and losses |
+| MACD | 12 / 26 / 9 | Difference between fast and slow EMAs, signal EMA, and histogram |
+| ATR | 14 periods | Volatility measured using Wilder-smoothed true range |
+| Market structure | 2 left / 2 right candles | Confirmed swing highs/lows, structural direction, and candidate price levels |
+
+EMA uses an SMA seed and a smoothing factor of 2 / (period + 1). MACD is calculated from the fast and slow EMA series; its histogram is the MACD line minus the signal line. ATR measures price-range volatility, not market direction. Indicator outputs are aligned with candle timestamps, and unavailable values are represented explicitly rather than filled with invented values.
+
+The default dashboard enables EMA 20; other implemented indicators and market structure can be enabled through the indicator controls.
+
+### Input Validation, Data Quality, and Warm-Up
+
+- Analyze a single identified market-data series and timeframe using UTC timestamps.
+- The requested range is start-inclusive and end-exclusive. The analysis cutoff is bounded by the current server time and requested end.
+- Only complete candles eligible at the cutoff are used. Stored input is validated before calculation.
+- Preserve source identity and candle revision information; do not combine different providers, quote types, or timeframes.
+- Report suspected missing candles, unknown gaps, unverified coverage, and limited warm-up without synthesizing candles or claiming verified session coverage.
+- Use historical candles before the requested start to initialize indicators without returning those warm-up candles as output.
+- Recommended warm-up targets: SMA period minus one; EMA five times the period; RSI and ATR ten times the period; MACD five times the sum of the slow and signal periods. Shared history also accounts for market structure.
+- Limits: 2,000 output candles, 5,000 warm-up candles, 7,000 total input candles, and 10 indicator configurations. Standard periods are constrained to 2–500; MACD signal periods to 2–200, with the fast period smaller than the slow period. At least one indicator or market structure must be requested.
+- Insufficient history and empty datasets are handled explicitly. Availability and warnings are part of the result, not silently converted into usable signals.
+
+### Confirmed Market Structure
+
+- Detect swing highs and lows using two neighboring candles on each side.
+- Classify confirmed swings as higher highs (HH), higher lows (HL), lower highs (LH), lower lows (LL), or the applicable initial/equal classification.
+- Distinguish pivot time from confirmation availability: a swing is available only after the rightmost confirming candle closes.
+- Report backend-derived structural direction (bullish, bearish, or undetermined).
+- Derive candidate support and resistance levels from confirmed pivots, preserving their source timestamps and availability times.
+
+Candidate levels are historical observations, not guaranteed turning points, validated trading signals, or ranked estimates of strength. Historical chart markers identify pivot locations that were confirmed later. This distinction is important for avoiding look-ahead bias in future backtesting.
+
+### Technical Analysis API
+
+| Method | Endpoint | Responsibility |
+|---|---|---|
+| POST | `/api/v1/technical-analysis/calculate` | Calculate selected indicators and/or market structure for a bounded historical dataset |
+
+The request includes series identity, timeframe, analysis range, and requested calculations. The response includes timestamp-aligned results, availability, data-quality warnings, market structure when requested, and reproducibility metadata.
+
+The endpoint is **read-only in its effects** despite using POST for the structured calculation request. It does not persist indicator results or modify historical candles. The service reads the dataset in a consistent, read-only PostgreSQL snapshot.
+
+- **200:** Valid analysis response, including supported insufficient-history or no-data results.
+- **404:** Requested market-data series does not exist or is inactive.
+- **422:** Invalid request or exceeded analysis limits.
+- **500:** Invalid stored data, calculation failure, or response construction failure.
+- **503:** Database unavailable.
+
+The OpenAPI contract is available locally at [FastAPI documentation](http://127.0.0.1:8000/docs).
+
+### Reproducibility and Dataset Provenance
+
+- Calculation version: `1.0.0`; dataset fingerprint version: `1.0.0`.
+- Canonical SHA-256 fingerprints identify the ordered candle data, including series/timeframe identity, UTC timestamps, OHLC values, completeness, and revision numbers.
+- The input fingerprint covers calculation inputs, including warm-up history; the output fingerprint covers the selected output candle dataset.
+- The frontend checks the output dataset fingerprint against its loaded candles before displaying analysis. A mismatch is not treated as verified analysis.
+- Historical data corrections can change fingerprints and calculation results. A fingerprint establishes dataset identity, not market coverage, freshness, or trading validity.
+
+### Dashboard Integration
+
+- Use a bounded range from the latest loaded chart candles, without changing the historical data query or download workflow.
+- Display SMA and EMA overlays on the price chart; RSI, MACD, and ATR in separate indicator panes.
+- Display confirmed swing markers and candidate support/resistance levels on the price chart.
+- Limit candidate overlays to the latest three of each type to reduce chart and sidebar clutter; draw their visible segments no earlier than confirmation availability.
+- Expose indicator controls, market-structure status, analysis loading/error states, and dataset verification.
+- Reject stale or mismatched analysis responses when the selected dataset changes. The frontend renders backend-calculated indicator values rather than independently implementing the financial formulas.
+
+### Engineering Boundaries
+
+The calculation engine, API/service integration, and frontend are separate responsibilities. Phase 6 uses standard Python numerical operations and the existing backend stack; no separate quantitative service, new external provider, result cache, or analysis-results database migration is required.
+
+Historical/delayed data and unverified coverage remain limitations. Indicator values are not buy/sell instructions; market structure and candidate levels are not a strategy, backtest, or trading-performance evaluation. Economic news, AI interpretation, automated research, and backtesting remain future phases.
+
+## Planned Features
 - Retrieve economic news and events relevant to gold, including US CPI, NFP, and Federal Reserve announcements.
 - Orchestrate structured, evidence-backed research with LangGraph and the OpenAI API.
 - Expose approved, read-only research capabilities through MCP.
@@ -116,11 +196,11 @@ The historical downloader supports supervised, bounded imports; Phase 5 adds a s
 
 | Layer | Technology | State |
 |---|---|---|
-| Frontend | React, TypeScript, Vite | Implemented — trading terminal (Phase 5) |
-| Frontend quality | ESLint, Vitest, Testing Library | Tooling installed; Phase 5 lint/build and manual UI verification |
-| Charting | TradingView Lightweight Charts | Implemented — Phase 5 |
+| Frontend | React, TypeScript, Vite | Implemented — trading terminal and technical analysis (Phases 5–6) |
+| Frontend quality | ESLint, Vitest, Testing Library | Tooling installed; Phases 5–6 lint/build and manual UI verification |
+| Charting | TradingView Lightweight Charts | Implemented — candlesticks (Phase 5), indicator overlays and panes (Phase 6) |
 | Backend | Python 3.12, FastAPI, Pydantic | Phase 2 foundation implemented |
-| Backend quality | Pytest, Ruff | Implemented — regression testing across Phases 2–5 |
+| Backend quality | Pytest, Ruff | Implemented — regression testing across Phases 2–6 |
 | Database | PostgreSQL 16, Docker Compose | Implemented — Phases 2–4 |
 | Database access | SQLAlchemy 2.0, psycopg | Implemented — Phase 3 |
 | Database migrations | Alembic | Implemented — Phase 3 |
@@ -129,7 +209,8 @@ The historical downloader supports supervised, bounded imports; Phase 5 adds a s
 | Historical execution | Python CLI, PostgreSQL advisory locks and leases, background refresh worker | Implemented — Phases 4–5 |
 | Market-data API | Read-only FastAPI /series and /candles endpoints | Implemented — Phase 5 |
 | Dashboard refresh | Registration/status endpoints and polling | Implemented — Phase 5 |
-| Quantitative analysis | Pandas, NumPy | Planned — Phase 6 |
+| Quantitative analysis | Python standard library, typed domain contracts | Implemented — deterministic engine (Phase 6) |
+| Technical analysis API | FastAPI, Pydantic | Implemented — bounded, read-only analysis with versioned provenance (Phase 6) |
 | AI model integration | OpenAI API | Planned — Phase 8 |
 | AI orchestration | LangGraph | Planned — Phase 9 |
 | Tool integration | MCP | Planned — Phase 10 |
@@ -197,6 +278,24 @@ PostgreSQL -> MarketDataQueryService -> FastAPI /series and /candles -> React ->
 
 The read-only query endpoints preserve source identity, quote type, timeframe, UTC timestamps, validated decimal values, and quality metadata. Chart navigation requests older candle pages without changing stored data.
 
+### Implemented Technical Analysis Flow
+
+```text
+React chart / indicator controls
+    -> Bounded analysis request
+    -> FastAPI validation
+    -> Technical analysis service
+    -> PostgreSQL read-only snapshot (requested candles + warm-up history)
+    -> Domain validation / warm-up planning / data-quality checks
+    -> Deterministic calculation engine
+       -> Moving averages, momentum, volatility, market structure
+    -> Dataset provenance and response serialization
+    -> React dataset identity verification
+    -> Indicator overlays, panes, and market-structure status
+```
+
+The engine operates on typed analysis inputs independently of HTTP and database access. The service coordinates loading and provenance, the API exposes validated contracts, and the frontend verifies and renders returned data. Future AI research and backtesting can reuse deterministic evidence without making the language model the source of financial calculations.
+
 ### Planned AI Research Flow
 
 ```text
@@ -247,6 +346,7 @@ React Markets Workspace (127.0.0.1:5173)
         -> GET /health and /health/db (process/DB checks)
         -> GET /api/v1/market-data/series
         -> GET /api/v1/market-data/candles
+        -> POST /api/v1/technical-analysis/calculate
         -> Historical refresh registration and operation-status API
     -> SQLAlchemy / psycopg -> PostgreSQL (127.0.0.1:5435)
 
@@ -262,7 +362,7 @@ Separate local historical worker -> PostgreSQL pending operations
 
 MarketLens AI uses PostgreSQL 16, SQLAlchemy 2.0, and Alembic to maintain structured and reliable data persistence.
 
-The database layer is designed to support historical market data, ingestion tracking, background AI research jobs, and reproducible reports.
+The database layer is designed to support historical market data, ingestion tracking, background AI research jobs, and reproducible reports. Phase 6 reads existing candle and revision records in a consistent snapshot; technical analysis is calculated on demand rather than stored in a separate indicator table.
 
 ### Database Tables
 
@@ -487,7 +587,7 @@ The verification script uses a repeatable-read, read-only PostgreSQL transaction
 - Investigate HTTP 429 responses and provider cooldown requirements before resuming.
 - Individual HTTP timeouts do not establish a total provider retrieval deadline.
 - Confirm bulk-download permission and actual data availability before sustained large-scale retrieval.
-- The Phase 5 dashboard offers an estimated freshness status, but verified market-session coverage, missing-candle detection, and provider-specific freshness still require further validation before quantitative analysis.
+- The dashboard offers estimated freshness, and Phase 6 reports suspected missing candles and unknown gaps. Verified market-session coverage, provider-specific freshness, and exceptional closures still require further validation.
 - Full ten-year live downloading and unattended operation are not yet validated.
 - Review CLI persisted financial-identity preflight before supporting arbitrary externally registered operations.
 
@@ -541,6 +641,21 @@ Phase 5 adds market-data read APIs, a frontend chart, historical refresh orchest
 The initial `/ingestion-operations/active` route was shadowed by `/{operation_id}`; moving the static `/active` declaration before the dynamic route resolved the reported integer-path parsing error. Preserve a targeted route-order regression test when closing the phase.
 
 A final full Phase 5 backend test count, frontend lint/build output, and complete one-click/browser-restoration acceptance results have not been included in this document unless separately captured in the final decision record. Do **not** extrapolate the Phase 4 test count as proof of Phase 5 completion.
+
+## Phase 6 Verification & Acceptance
+
+Phase 6 implements a deterministic calculation and frontend integration test plan. Regression coverage includes domain contracts and validation, numerical indicator fixtures, market structure, warm-up and quality checks, engine integration, data loading, dataset provenance, service behavior, and API behavior.
+
+Development verification includes:
+
+- Backend Ruff linting and formatting.
+- Targeted technical-analysis pytest suites, followed by the full backend regression suite.
+- Frontend ESLint and production TypeScript/Vite build.
+- Manual dashboard checks for indicator rendering, confirmed swing markers, bounded candidate-level overlays, analysis status, and chart readability.
+
+The developer reported completion of the Phase 6 verification steps. The final exact pytest pass/skip count, duration, and complete terminal transcript are not recorded here; retain the actual output in the decision record if available. The Phase 4 benchmark remains a historical baseline and is not a Phase 6 performance measurement. Frontend automated regression testing remains a future improvement; lint/build checks do not replace browser acceptance.
+
+No independently measured Phase 6 performance benchmark or verified trading profitability is claimed.
 
 ## Design Principles
 
@@ -735,7 +850,7 @@ npm run lint
 npm run build
 ```
 
-These are the Phase 5 frontend acceptance commands. Vitest/Testing Library remain available for future automated frontend regression coverage; browser/manual verification is also required for chart interactions and worker-driven refresh.
+These are the Phases 5–6 frontend acceptance commands. Vitest/Testing Library remain available for future automated frontend regression coverage; browser/manual verification is also required for chart interactions, worker-driven refresh, indicator controls and panes, market-structure overlays, and analysis error/stale-data handling.
 
 ### 9. Database Backup
 
@@ -791,7 +906,7 @@ docker compose up -d
 
 ## Project Structure
 
-The following illustrates the principal modules and Phase 5 additions, not every repository file:
+The following illustrates the principal modules and additions through Phase 6, not every repository file:
 
 ```text
 marketlens-ai/
@@ -800,7 +915,8 @@ marketlens-ai/
 │   │   ├── api/
 │   │   │   ├── health_routes.py
 │   │   │   ├── market_data_routes.py
-│   │   │   └── historical_operation_routes.py
+│   │   │   ├── historical_operation_routes.py
+│   │   │   └── technical_analysis_routes.py
 │   │   ├── cli/
 │   │   │   ├── historical_downloader.py
 │   │   │   └── historical_refresh_worker.py
@@ -808,7 +924,20 @@ marketlens-ai/
 │   │   ├── market_data/         # Domain contracts and provider adapters
 │   │   ├── models/              # SQLAlchemy persistence models
 │   │   ├── repositories/        # Database query and write boundaries
+│   │   ├── schemas/
+│   │   │   └── technical_analysis.py
+│   │   ├── technical_analysis/
+│   │   │   ├── contracts.py
+│   │   │   ├── exceptions.py
+│   │   │   ├── validation.py
+│   │   │   ├── warmup.py
+│   │   │   ├── quality.py
+│   │   │   ├── engine.py
+│   │   │   ├── provenance.py
+│   │   │   ├── market_structure.py
+│   │   │   └── indicators/      # SMA, EMA, RSI, MACD, ATR
 │   │   ├── services/            # Ingestion, refresh, and query logic
+│   │   │   └── technical_analysis_service.py
 │   │   └── main.py
 │   ├── alembic/                 # Database migrations
 │   ├── scripts/                 # Identity registration and audit utilities
@@ -819,10 +948,20 @@ marketlens-ai/
 │   ├── src/
 │   │   ├── components/
 │   │   │   ├── charts/           # CandlestickChart
-│   │   │   └── market/           # HistoricalRefreshPanel, MarketDataStatus
+│   │   │   └── market/          # Refresh, status, indicator controls, structure
+│   │   ├── hooks/
+│   │   │   └── useTechnicalAnalysis.ts
 │   │   ├── services/            # Market data and historical refresh API clients
+│   │   │   └── technicalAnalysisApi.ts
 │   │   ├── types/               # Financial data contracts
+│   │   │   └── technicalAnalysis.ts
 │   │   ├── utils/               # Chart conversion and freshness estimates
+│   │   │   ├── analysisRange.ts
+│   │   │   ├── analysisFingerprint.ts
+│   │   │   ├── movingAverageOverlays.ts
+│   │   │   ├── indicatorPanes.ts
+│   │   │   ├── marketStructureOverlays.ts
+│   │   │   └── indicatorSettings.ts
 │   │   ├── App.tsx
 │   │   └── App.css
 │   └── package.json
@@ -850,9 +989,9 @@ The roadmap provides the development baseline. Implementation details may be ref
 | 02 | Project Setup & Development Environment | Establish Git, FastAPI, React, TypeScript, Docker, local PostgreSQL, environment configuration, linting, and automated testing. | Completed |
 | 03 | Database Design & Persistence | Implement database schema, relationships, constraints, indexes, SQLAlchemy repositories, Alembic migrations, research-job persistence, and backup/recovery procedures. | Completed |
 | 04 | Market Data Integration | Integrate historical XAU/USD data, normalization, persistence, durable historical execution, recovery, and controlled live verification. | Completed |
-| 05 | TradingView-Style Dashboard | Build market-data query APIs, candlesticks, timeframes, pagination, worker-based refresh, freshness estimates, and dashboard recovery. | Implemented; final closure in progress |
-| 06 | Technical Analysis Engine | Implement deterministic RSI, EMA, SMA, MACD, ATR, trend analysis, and support/resistance. | Next |
-| 07 | Economic News & Market Context | Integrate gold-related news, US CPI, NFP, Federal Reserve events, and macroeconomic context. | Planned |
+| 05 | TradingView-Style Dashboard | Build market-data query APIs, candlesticks, timeframes, pagination, worker-based refresh, freshness estimates, and dashboard recovery. | Completed |
+| 06 | Technical Analysis Engine | Implement deterministic RSI, EMA, SMA, MACD, ATR, confirmed market structure, candidate support/resistance, analysis API, and frontend integration. | Implemented; final documentation and handoff in progress |
+| 07 | Economic News & Market Context | Integrate gold-related news, US CPI, NFP, Federal Reserve events, and macroeconomic context. | Next |
 | 08 | AI Research Foundation | Integrate the OpenAI API, structured outputs, schemas, prompts, evidence handling, validation, and errors. | Planned |
 | 09 | LangGraph Research Workflow | Implement stateful nodes, edges, tools, checkpointing, background workers, retries, and recovery. | Planned |
 | 10 | MCP Tool Integration | Create controlled read-only tools for market data, indicators, news, and approved research functions. | Planned |
@@ -892,7 +1031,7 @@ The README is updated after each completed phase to describe **what actually exi
 - Paid real-time broker feeds remain optional future enhancements.
 - MCP tools will initially be read-only.
 - AI research must rely on evidence and disclose insufficient or stale market data.
-- Deterministic calculations must be performed in tested application code.
+- Deterministic calculations must be performed in tested application code. Phase 6 analysis uses bounded, validated historical inputs, explicit availability, and versioned dataset fingerprints; it does not persist trading signals or execute orders.
 - Worker ownership, historical execution, and research report publication must use the established transaction and lease rules.
 - Historical downloads remain bounded and subject to supervision; the Phase 5 worker automates pending operations only while it is running. Provider usage, total retrieval deadlines, cooldown behavior, and coverage requirements remain operational constraints.
 - Estimated freshness and market-session labels do not guarantee that prices are current, that markets are open on special holidays, or that candle coverage is complete.
@@ -904,8 +1043,10 @@ The following documents preserve the technical decisions and implementation cont
 - [Phase 1 — Architecture Decisions](docs/phase-1-architecture-decisions.md)
 - [Phase 2 — Project Setup Decision Record](docs/phase2-decision-record.md)
 - [Phase 3 — Database Design & Persistence Decision Record](docs/phase3-decision-record.md)
+- [Phase 4 — Market Data Integration Decision Record](docs/phase4-decision-record.md)
+- [Phase 5 — TradingView-Style Dashboard Decision Record](docs/phase5-decision-record.md)
 
-Each record documents architecture, implementation decisions, verification evidence, constraints, and next-phase handoff. Record links should be added here only after the corresponding documents exist in `docs/`; the Phase 5 Decision Record is prepared during phase closure.
+Each record documents architecture, implementation decisions, verification evidence, constraints, and next-phase handoff. Record links should be added here only after the corresponding documents exist in `docs/`; the Phase 6 Decision Record is prepared during phase closure.
 
 For detailed database table names, columns, foreign keys, transaction rules, research-job lifecycle behavior, and backup validation, refer to the Phase 3 Decision Record and the applied Alembic migration.
 
