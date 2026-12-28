@@ -19,6 +19,7 @@ dependencies = [
     "dukascopy-python==7.0.0",
     "requests>=2.32,<3",
     "urllib3>=2.2,<3",
+    "tzdata>=2025.2",
 ]
 
 [project.optional-dependencies]

@@ -16,10 +16,9 @@ from app.models.economic_context import (
     EconomicEventVersion,
 )
 from app.repositories.economic_persistence_utils import (
+    build_event_version_payload,
     calculate_content_hash,
-    provenance_columns,
     require_import_source,
-    timestamp_columns,
     validate_version_key,
 )
 
@@ -124,19 +123,7 @@ class EconomicEventVersionRepository:
             allowed_capabilities=frozenset({"calendar", "observations"}),
         )
 
-        payload = {
-            "title": event.title,
-            "status": event.status.value,
-            **timestamp_columns(
-                "scheduled",
-                event.scheduled_at,
-            ),
-            **timestamp_columns(
-                "released",
-                event.released_at,
-            ),
-            **provenance_columns(event.provenance),
-        }
+        payload = build_event_version_payload(event)
 
         content_hash = calculate_content_hash(
             "economic_event_version",

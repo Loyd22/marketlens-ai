@@ -24,10 +24,9 @@ from app.models.economic_context import (
     EconomicObservationVersion,
 )
 from app.repositories.economic_persistence_utils import (
+    build_observation_version_payload,
     calculate_content_hash,
-    provenance_columns,
     require_import_source,
-    validate_numeric_value,
     validate_version_key,
 )
 
@@ -265,12 +264,8 @@ class EconomicObservationRepository:
             allowed_capabilities=frozenset({"observations"}),
         )
 
-        value = validate_numeric_value(observation.value)
-
-        payload = {
-            "value": value,
-            **provenance_columns(observation.provenance),
-        }
+        # Gamitin ang shared validated observation payload.
+        payload = build_observation_version_payload(observation)
 
         content_hash = calculate_content_hash(
             "economic_observation_version",

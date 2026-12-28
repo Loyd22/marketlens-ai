@@ -11,6 +11,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.economic_context.contracts import (
+    EconomicEvent,
+    EconomicNewsArticle,
+    EconomicObservation,
     EconomicProvenance,
     EconomicTimestamp,
 )
@@ -223,3 +226,47 @@ def require_import_source(
         )
 
     return source
+
+
+def build_event_version_payload(
+    event: EconomicEvent,
+) -> dict[str, Any]:
+    """Ihanda ang standardized content ng economic event version."""
+
+    return {
+        "title": event.title,
+        "status": event.status.value,
+        **timestamp_columns(
+            "scheduled",
+            event.scheduled_at,
+        ),
+        **timestamp_columns(
+            "released",
+            event.released_at,
+        ),
+        **provenance_columns(event.provenance),
+    }
+
+
+def build_observation_version_payload(
+    observation: EconomicObservation,
+) -> dict[str, Any]:
+    """Ihanda ang validated content ng economic observation."""
+
+    return {
+        "value": validate_numeric_value(observation.value),
+        **provenance_columns(observation.provenance),
+    }
+
+
+def build_news_article_payload(
+    article: EconomicNewsArticle,
+) -> dict[str, Any]:
+    """Ihanda ang standardized content ng economic news."""
+
+    return {
+        "headline": article.headline,
+        "category": article.category.value,
+        "description": article.description,
+        **provenance_columns(article.provenance),
+    }

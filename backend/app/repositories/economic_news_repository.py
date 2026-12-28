@@ -18,8 +18,8 @@ from app.economic_context.exceptions import (
 )
 from app.models.economic_context import EconomicNewsArticle
 from app.repositories.economic_persistence_utils import (
+    build_news_article_payload,
     calculate_content_hash,
-    provenance_columns,
     require_import_source,
 )
 
@@ -104,12 +104,7 @@ class EconomicNewsRepository:
         )
 
         # Ihanda ang article content at source information.
-        payload = {
-            "headline": article.headline,
-            "category": article.category.value,
-            "description": article.description,
-            **provenance_columns(article.provenance),
-        }
+        payload = build_news_article_payload(article)
 
         content_hash = calculate_content_hash(
             "economic_news_article",
