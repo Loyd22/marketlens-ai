@@ -12,11 +12,11 @@ The goal is to help users make informed trading decisions through reliable data,
 
 **MarketLens AI does not execute live trades automatically.**
 
-**Current development status:** Phase 6 — Technical Analysis Engine implemented; development and regression verification reported complete, with final documentation, Git checkpoint, and phase handoff in progress. Phase 7 — Economic News & Market Context is next after closure.
+**Current development status:** Phases 1–7 implemented. Phase 7 — Economic News & Market Context passed the reported full-system verification with documented provider coverage limitations; final phase documentation and handoff are in progress. Phase 8 — AI Research Foundation is next after closure.
 
-> **Implemented:** FastAPI and React/Vite foundations; local PostgreSQL and Alembic; historical Dukascopy ingestion, normalization, transactional persistence, revisions, idempotency, downloader CLI, leases, recovery, and auditing; read-only market-data query APIs; TradingView Lightweight Charts; timeframes and older-candle pagination; one-command local startup; dashboard historical refresh registration, dedicated worker, progress monitoring and active-operation lookup; market-data status, estimated freshness, and error/retry UX; deterministic SMA, EMA, RSI, MACD, ATR, confirmed market structure, candidate support/resistance levels, data-quality and warm-up policies, versioned dataset fingerprints, a read-only analysis API, and integrated chart overlays and indicator panes.
+> **Implemented:** FastAPI and React/Vite foundations; local PostgreSQL and Alembic; historical Dukascopy ingestion, normalization, transactional persistence, revisions, idempotency, downloader CLI, leases, recovery, and auditing; read-only market-data query APIs; TradingView Lightweight Charts; timeframes and older-candle pagination; one-command local startup; dashboard historical refresh registration, dedicated worker, progress monitoring and active-operation lookup; market-data status, estimated freshness, and error/retry UX; deterministic SMA, EMA, RSI, MACD, ATR, confirmed market structure, candidate support/resistance levels, data-quality and warm-up policies, versioned dataset fingerprints, a read-only analysis API, and integrated chart overlays and indicator panes; official economic provider adapters, versioned economic persistence, durable economic refresh operations and separate worker, validated economic context query APIs, provider retrieval history, and the integrated Research Center.
 >
-> **Planned:** Economic news, LLM-backed research, LangGraph orchestration, MCP research tools, strategy backtesting, ML forecasting, and integrated research reporting.
+> **Planned:** Expanded authorized economic provider coverage, LLM-backed research, LangGraph orchestration, MCP research tools, strategy backtesting, ML forecasting, and integrated research reporting.
 
 ## Trading Research Dashboard — Phase 5
 
@@ -179,10 +179,88 @@ The OpenAPI contract is available locally at [FastAPI documentation](http://127.
 
 The calculation engine, API/service integration, and frontend are separate responsibilities. Phase 6 uses standard Python numerical operations and the existing backend stack; no separate quantitative service, new external provider, result cache, or analysis-results database migration is required.
 
-Historical/delayed data and unverified coverage remain limitations. Indicator values are not buy/sell instructions; market structure and candidate levels are not a strategy, backtest, or trading-performance evaluation. Economic news, AI interpretation, automated research, and backtesting remain future phases.
+Historical/delayed data and unverified coverage remain limitations. Indicator values are not buy/sell instructions; market structure and candidate levels are not a strategy, backtest, or trading-performance evaluation. Phase 7 adds official economic context separately from technical analysis. AI interpretation, automated research, and backtesting remain future phases.
+
+## Economic News & Market Context — Phase 7
+
+Phase 7 extends MarketLens AI with a locally persisted economic research foundation. It is separate from deterministic technical calculations and does not generate trading recommendations or execute orders.
+
+### Implemented capabilities
+
+- Typed economic event, observation, timestamp, provenance, provider, and ingestion contracts.
+- Bureau of Labor Statistics (BLS) and Federal Reserve adapter architecture for US economic calendar, observations, and official news.
+- Support for CPI, Core CPI, Nonfarm Payrolls, federal funds target range observations, and FOMC announcements when supplied by an authorized provider.
+- Stable event and observation identities, versioned schedule/release information, exact Decimal numerical values, and revision history; no fabricated missing forecasts or previous values.
+- Durable refresh operations, bounded retrieval units, import attempts, classified outcomes, retry scheduling, transactional persistence, and lease-based ownership/recovery.
+- Read-only, consistent PostgreSQL query snapshots and a separate refresh registration API.
+- Research Center with economic calendar and news filters, server-side pagination, event/observation details, provenance, revision history, provider status, and refresh controls.
+- Refresh registration, active/latest operation discovery, browser restoration, polling, import statistics, and automatic reload of stored data following terminal results.
+
+### Economic providers and data availability
+
+| Source | Adapter scope | Verified operational state (2026-12-30) |
+|---|---|---|
+| US Bureau of Labor Statistics (BLS) | CPI, Core CPI, employment/NFP, calendar, official release news | Registered but disabled and inactive because required live provider access was restricted. Live release/observation retrieval is not established. |
+| Federal Reserve | FOMC calendar, federal funds target range observations, official announcements/news | Configured, registered and active during controlled live verification. Calendar and observation units completed; RSS/news coverage was partial. |
+
+Provider enablement in configuration and database activation are separate. Source initialization registers official definitions without automatically activating them. Historical records remain readable even if the provider is no longer active. Use only free, authorized endpoints within their access terms and usage limits; do not bypass provider restrictions.
+
+HTTP transport uses an official-host allowlist, HTTPS verification, bounded connection/read timeouts, response size limits, per-host pacing, content-type checks, and no hidden HTTP retries. Import execution handles eligible retries and cooldown separately. Provider result coverage is explicit; a successful fetch does not establish full historical coverage, real-time freshness, or the availability of consensus forecasts.
+
+### Economic evidence and timestamp policy
+
+- Release, scheduled, publication, provider-seen and retrieval times are distinct. Preserve minute, second, date-only or unknown precision. Never replace unknown time with a fabricated midnight timestamp.
+- Numeric values remain exact Decimal strings across the API and frontend. Observation groups preserve provider, indicator, unit and reference period; missing actual/forecast/previous values remain null.
+- Event and observation revisions are append-only; latest retrieved versions are selected by retrieval ordering and stable version IDs. Source provenance, import-attempt identity, and content hashes are retained.
+- Calendar and news queries use US Eastern calendar dates, start-inclusive and end-exclusive, with a maximum 366-day window. Event date filtering prioritizes known schedule and then release evidence. A released event with neither timestamp known may fall back to publication evidence, explicitly labeled as publication rather than release time.
+- Refresh requests use timezone-aware timestamps normalized to UTC with a maximum duration of 366 days. Future-only data retrieval is limited to eligible calendar units; historical observation/news work is bounded by planning time.
+- Retrieval history is evidence about ingestion, not a guarantee of data freshness or complete economic coverage. The current latest-version research view is not a certified point-in-time historical replay. A future backtest or AI research cutoff must explicitly handle publication, retrieval and revision visibility to prevent look-ahead bias.
+
+### Economic Context API
+
+Base path: `/api/v1/economic-context`. The API contract is available at [local Swagger UI](http://127.0.0.1:8000/docs).
+
+| Method | Path relative to base | Responsibility |
+|---|---|---|
+| GET | `/sources` | Provider configuration, activation, supported capabilities and retrieval history |
+| GET | `/events` | Latest stored calendar versions, filters and pagination |
+| GET | `/events/{event_id}` | Event details and grouped observations |
+| GET | `/events/{event_id}/versions` | Paginated event version history |
+| GET | `/observations/{observation_id}/versions` | Paginated observation version history |
+| GET | `/news` | Stored official news, category/provider/date filters and pagination |
+| POST | `/refresh-operations` | Register or reuse a durable refresh operation without fetching data |
+| GET | `/refresh-operations/active` | Discover active operation (null is normal when idle) |
+| GET | `/refresh-operations/latest` | Latest persisted operation (null if none) |
+| GET | `/refresh-operations/{operation_id}` | Operation progress, units, attempt history and import counts |
+
+Queries use consistent read-only repeatable-read database snapshots. Separate requests may observe different committed snapshots. Pagination defaults to 50 items, with a maximum of 100 and offset bounded to 10,000.
+
+Refresh creation returns HTTP 201; an identical active request can return HTTP 200 with the original operation. Conflicting active ranges return 409, invalid requests 422, missing records 404, invalid internal stored data 500, and unavailable database/provider configuration 503. Static operation discovery routes precede the dynamic ID route.
+
+### Economic refresh execution and Research Center
+
+```text
+React Research Center
+    -> FastAPI refresh registration
+    -> PostgreSQL operation + bounded retrieval units (atomic)
+    -> Separate economic ingestion worker claims eligible work
+    -> Configured, active provider adapter (HTTP outside write transaction)
+    -> Normalize and validate provider batch
+    -> Fenced transaction: persist versions, articles and outcome counts
+    -> Settle operation or schedule eligible retry
+    -> React polls persisted status and reloads stored query results
+```
+
+One active economic refresh operation is allowed at a time. Matching requests reuse pending work; conflicting ranges are rejected. Lease ownership, active-attempt constraints, heartbeat renewal, and stale-worker protection prevent competing executions from publishing invalid outcomes. Versions and article identities support repeat retrieval without duplicating identical records; genuinely changed records can create revisions.
+
+Operation and unit states include pending, running, retry_wait, completed, partial and failed. A 100% progress value means all units are terminal, not that coverage is complete. The frontend exposes actual unit outcomes and sanitized attempt information, never lease tokens or worker execution credentials.
+
+The standalone worker is independent of the historical market-data worker. It processes work only while running; stopping it does not discard queued operations. HTTP requests and worker recovery are bounded, but heartbeat supervision cannot forcibly cancel an in-flight synchronous HTTP request.
+
+The Research Center is accessible from the existing Research workspace and the Markets workspace. It uses native Fetch, TypeScript contracts with runtime response validation, request cancellation, stale-response protection, server pagination and bounded polling while active. Financial Decimal strings and source timestamp precision are maintained; external source links are validated and provider content is rendered as text. No model integration, agent orchestration, MCP tools, backtesting or live order execution is introduced in Phase 7.
 
 ## Planned Features
-- Retrieve economic news and events relevant to gold, including US CPI, NFP, and Federal Reserve announcements.
+- Expand authorized economic coverage, including live BLS CPI/NFP release data and reliable consensus forecasts when available; retain explicit coverage and provenance limitations.
 - Orchestrate structured, evidence-backed research with LangGraph and the OpenAI API.
 - Expose approved, read-only research capabilities through MCP.
 - Execute AI research jobs and generate validated research reports (the persistence foundation already exists).
@@ -196,21 +274,24 @@ Historical/delayed data and unverified coverage remain limitations. Indicator va
 
 | Layer | Technology | State |
 |---|---|---|
-| Frontend | React, TypeScript, Vite | Implemented — trading terminal and technical analysis (Phases 5–6) |
-| Frontend quality | ESLint, Vitest, Testing Library | Tooling installed; Phases 5–6 lint/build and manual UI verification |
+| Frontend | React, TypeScript, Vite | Implemented — trading terminal, technical analysis and Research Center (Phases 5–7) |
+| Frontend quality | ESLint, Vitest, Testing Library | Implemented — frontend regression, lint/build and browser verification (Phase 7) |
 | Charting | TradingView Lightweight Charts | Implemented — candlesticks (Phase 5), indicator overlays and panes (Phase 6) |
 | Backend | Python 3.12, FastAPI, Pydantic | Phase 2 foundation implemented |
-| Backend quality | Pytest, Ruff | Implemented — regression testing across Phases 2–6 |
-| Database | PostgreSQL 16, Docker Compose | Implemented — Phases 2–4 |
+| Backend quality | Pytest, Ruff | Implemented — regression testing across Phases 2–7 |
+| Database | PostgreSQL 16, Docker Compose | Implemented — historical, research and economic persistence |
 | Database access | SQLAlchemy 2.0, psycopg | Implemented — Phase 3 |
 | Database migrations | Alembic | Implemented — Phase 3 |
-| Persistence testing | PostgreSQL integration and concurrency tests | Implemented — Phases 3–4 |
+| Persistence testing | PostgreSQL integration and concurrency tests | Implemented — historical and economic persistence (Phases 3–7) |
 | Historical market data | Dukascopy, dukascopy-python, Requests | Implemented — Phase 4 |
 | Historical execution | Python CLI, PostgreSQL advisory locks and leases, background refresh worker | Implemented — Phases 4–5 |
 | Market-data API | Read-only FastAPI /series and /candles endpoints | Implemented — Phase 5 |
 | Dashboard refresh | Registration/status endpoints and polling | Implemented — Phase 5 |
 | Quantitative analysis | Python standard library, typed domain contracts | Implemented — deterministic engine (Phase 6) |
 | Technical analysis API | FastAPI, Pydantic | Implemented — bounded, read-only analysis with versioned provenance (Phase 6) |
+| Economic context providers | BLS and Federal Reserve adapters, Requests | Implemented — Federal Reserve controlled live retrieval; BLS disabled (Phase 7) |
+| Economic context persistence/API | SQLAlchemy, Alembic, PostgreSQL, FastAPI, Pydantic | Implemented — version history, consistent queries and durable refresh (Phase 7) |
+| Economic ingestion execution | Standalone Python worker, PostgreSQL leases and bounded retries | Implemented — separate local worker (Phase 7) |
 | AI model integration | OpenAI API | Planned — Phase 8 |
 | AI orchestration | LangGraph | Planned — Phase 9 |
 | Tool integration | MCP | Planned — Phase 10 |
@@ -226,13 +307,13 @@ MarketLens AI follows a **Modular Monolith with Selective Hexagonal Architecture
 
 The application is developed as one backend codebase, with modules organized by business responsibility.
 
-Interfaces and adapters are introduced primarily where external dependencies may change, particularly historical market data providers.
+Interfaces and adapters are introduced primarily where external dependencies may change, particularly historical market data and economic information providers.
 
 ### Domain Modules (Implemented and Planned)
 
 - Market Data
 - Technical Analysis
-- Economic News
+- Economic Context (calendar, observations, official news and refresh)
 - AI Research
 - MCP Integration
 - Backtesting
@@ -296,6 +377,18 @@ React chart / indicator controls
 
 The engine operates on typed analysis inputs independently of HTTP and database access. The service coordinates loading and provenance, the API exposes validated contracts, and the frontend verifies and renders returned data. Future AI research and backtesting can reuse deterministic evidence without making the language model the source of financial calculations.
 
+### Implemented Economic Context Read Flow
+
+```text
+React Research Center -> validated API client -> FastAPI
+    -> economic context query/progress services
+    -> read-only repeatable-read snapshot -> PostgreSQL
+    -> validated timestamp, Decimal, provenance and progress responses
+    -> calendar, observations, revision history, news and provider monitoring
+```
+
+Refresh registration uses a separate transactional write service. The economic worker and historical worker remain distinct local processes; neither is started by an API request. The economic module uses provider ports/adapters rather than coupling query services to external HTTP calls.
+
 ### Planned AI Research Flow
 
 ```text
@@ -334,39 +427,42 @@ React Polls Job Status / Results
 
 Phase 3 implemented the persistence foundation for research jobs and reports, including atomic claiming, worker lease ownership, recovery, and report finalization.
 
-The AI research-job worker execution loop, LangGraph workflow, AI model integration, and frontend AI research interface remain planned. The historical download worker is a separate, implemented service.
+The AI research-job worker execution loop, LangGraph workflow, AI model integration, and frontend AI research interface remain planned. The historical download worker and the economic ingestion worker are separate, implemented services.
 
 The OpenAI model will interpret verified evidence rather than act as the authoritative calculator for market prices, indicators, or trading performance.
 
 ### Current Application Connectivity and Dashboard Flow
 
 ```text
-React Markets Workspace (127.0.0.1:5173)
+React Markets and Research workspaces (127.0.0.1:5173)
     -> FastAPI (127.0.0.1:8000)
         -> GET /health and /health/db (process/DB checks)
         -> GET /api/v1/market-data/series
         -> GET /api/v1/market-data/candles
         -> POST /api/v1/technical-analysis/calculate
         -> Historical refresh registration and operation-status API
+        -> /api/v1/economic-context (query and refresh APIs)
     -> SQLAlchemy / psycopg -> PostgreSQL (127.0.0.1:5435)
 
 Separate local historical worker -> PostgreSQL pending operations
     -> Phase 4 historical ingestion -> Dukascopy -> PostgreSQL candles
+Separate local economic worker -> PostgreSQL economic refresh operations
+    -> Authorized economic adapters -> PostgreSQL economic evidence and outcomes
 ```
 
 `GET /health` checks the API process; `GET /health/db` checks database connectivity. The current React frontend is the historical research dashboard, not the original development connectivity screen.
 
 ## Database & Persistence
 
-**Status:** Implemented and tested in Phases 3–4.
+**Status:** Implemented and tested in Phases 3–7.
 
 MarketLens AI uses PostgreSQL 16, SQLAlchemy 2.0, and Alembic to maintain structured and reliable data persistence.
 
-The database layer is designed to support historical market data, ingestion tracking, background AI research jobs, and reproducible reports. Phase 6 reads existing candle and revision records in a consistent snapshot; technical analysis is calculated on demand rather than stored in a separate indicator table.
+The database layer supports historical market data, ingestion tracking, economic evidence and refresh history, and the persistence foundation for background AI research jobs and reproducible reports. Phase 6 reads existing candle and revision records in a consistent snapshot; technical analysis is calculated on demand rather than stored in a separate indicator table.
 
 ### Database Tables
 
-Phase 3 implemented eight application tables. Phase 4 added two historical execution tables, for ten application tables plus the Alembic migration-tracking table.
+Phase 3 implemented eight application tables; Phase 4 added two historical execution tables; Phase 7 added nine economic tables. The resulting schema has 19 application tables plus the Alembic migration-tracking table.
 
 | Table | Responsibility |
 |---|---|
@@ -380,13 +476,24 @@ Phase 3 implemented eight application tables. Phase 4 added two historical execu
 | `historical_ingestion_windows` | Stores contiguous historical intervals, execution progress, and retry scheduling |
 | `research_jobs` | Stores research requests, execution status, retries, and worker ownership |
 | `research_reports` | Stores research output, evidence, model metadata, and usage information |
+| `economic_sources` | Official economic provider identity, metadata and database activation |
+| `economic_events` | Stable economic event identities |
+| `economic_event_versions` | Append-only event schedule, status and source versions |
+| `economic_observations` | Stable event/provider/indicator/value-type/reference-period identities |
+| `economic_observation_versions` | Exact numeric values and revision provenance |
+| `economic_news_articles` | Idempotently stored announcement metadata and source provenance |
+| `economic_refresh_operations` | Durable refresh requests, lifecycle and worker lease ownership |
+| `economic_refresh_units` | Bounded provider/capability work, retry schedule and status |
+| `economic_import_attempts` | Execution attempts, classified import outcomes and diagnostics |
 | `alembic_version` | Tracks applied database migrations |
 
 **Initial Alembic migration:** `e2fa48c3300a`
 
-**Phase 4 migration baseline:** `9c707c3a66dc` (use `alembic upgrade head` for the available schema).
+**Phase 4 migration baseline:** `9c707c3a66dc`
 
-For detailed table columns, relationships, constraints, and architectural decisions, see the Phase 3 Decision Record.
+**Phase 7 economic context migration:** `4c44f9b46ce8` (reported current head in both application and integration test databases during Phase 7.8; use `alembic upgrade head` to apply available migrations).
+
+For historical table details and research-job persistence, see the Phase 3 and Phase 4 Decision Records. Economic context schema and lifecycle are defined by the Phase 7 migration, economic ORM models, repositories and phase documentation.
 
 ### Market Data Persistence
 
@@ -454,7 +561,7 @@ PostgreSQL row-level locking prevents competing workers from claiming the same e
 
 Research-job lease operations use PostgreSQL's `clock_timestamp()` to avoid inconsistencies between worker system clocks.
 
-The **research-job** queue persistence foundation is implemented, but the AI research-job worker and LangGraph execution remain future work. The separate **historical market-data refresh worker** is implemented in Phase 5.
+The **research-job** queue persistence foundation is implemented, but the AI research-job worker and LangGraph execution remain future work. The separate **historical market-data refresh worker** is implemented in Phase 5, and the independent **economic ingestion worker** in Phase 7.
 
 ### Research Report Persistence
 
@@ -653,9 +760,61 @@ Development verification includes:
 - Frontend ESLint and production TypeScript/Vite build.
 - Manual dashboard checks for indicator rendering, confirmed swing markers, bounded candidate-level overlays, analysis status, and chart readability.
 
-The developer reported completion of the Phase 6 verification steps. The final exact pytest pass/skip count, duration, and complete terminal transcript are not recorded here; retain the actual output in the decision record if available. The Phase 4 benchmark remains a historical baseline and is not a Phase 6 performance measurement. Frontend automated regression testing remains a future improvement; lint/build checks do not replace browser acceptance.
+The developer reported completion of the Phase 6 verification steps. The final exact pytest pass/skip count, duration, and complete terminal transcript are not recorded here; retain the actual output in the decision record if available. The Phase 4 benchmark remains a historical baseline and is not a Phase 6 performance measurement. The exact Phase 6 frontend automated test evidence is not recorded here. Phase 7 adds verified frontend automated regression coverage; lint/build checks do not replace browser acceptance.
 
 No independently measured Phase 6 performance benchmark or verified trading profitability is claimed.
+
+## Phase 7 Verification & Acceptance
+
+The following results were reported by the developer and Codex during Phase 7.8 on December 30, 2026; they are not a fresh test run performed during documentation. Phase 7 was verified against actual local FastAPI, React, PostgreSQL, and the economic ingestion worker, with separate synthetic integration fixtures for deterministic failure and concurrency testing.
+
+| Verification | Reported result |
+|---|---|
+| Backend Ruff lint | Passed |
+| Backend Ruff format check | Passed — 234 files |
+| Backend pytest | **2,965 passed, 0 failed, 2 skipped, 7 warnings** in 87.88 s |
+| Frontend ESLint | Passed |
+| Frontend Vitest | **33 passed, 0 failed** across four test files in 11.61 s |
+| Frontend production build | Passed |
+| Combined passed tests | **2,998** (backend and frontend suites) |
+| PostgreSQL | 16.15, healthy; `marketlens` application and `marketlens_test` integration databases separate |
+| Alembic | `4c44f9b46ce8` verified in both databases |
+| Live API | 27 successful HTTP 200 requests across all nine GET route types |
+| Browser verification | Actual localhost API; Markets and Research, 200 stored XAU/USD candles, indicators and market structure, matching dataset fingerprints, timeframe switching, navigation and revision history |
+| Responsive verification | 390 px mobile viewport, no reported page-level horizontal overflow |
+| Optional historical workloads | Not verified (two opt-in tests skipped) |
+| Official provider coverage | Partial — Federal Reserve RSS incomplete, BLS access unverified |
+
+Reported live read-only data included four events, eight event versions, four observation histories and eight news articles. Numerical observations, missing forecasts, publication timestamps and provenance were verified. Seven backend warnings consisted of six dependency deprecations and one inaccessible pytest cache warning.
+
+### Controlled live economic ingestion
+
+| Metric | Operation #1 — Phase 7.5 | Operation #2 — Phase 7.8 |
+|---|---:|---:|
+| Provider | Federal Reserve | Federal Reserve |
+| Requested range | Approximately 90 days | 2026-12-08 00:00 UTC to 2026-12-11 00:00 UTC (exclusive) |
+| Terminal status | Partial | Partial |
+| Duration | Approximately 4.28 s | 3.21 s |
+| Received | 20 | 8 |
+| Inserted | 16 | 0 |
+| Revisions | 4 | 0 |
+| Duplicates | 0 | 8 |
+| Rejections | 0 | 0 |
+| Conflicts | 0 | 0 |
+
+Operation #1 persisted eight event versions, four observation versions and eight news articles. Operation #2 registered via HTTP 201, completed calendar (two duplicates) and observations (four duplicates), and returned partial news coverage (two duplicates). No additional records or revisions were persisted in Operation #2. The reported results verify idempotency, browser restoration, duplicate submission protection, polling, automatic stored-data reload, import accounting, worker ownership release and the absence of a remaining active operation.
+
+The duration figures are observations of two bounded controlled requests, not guaranteed latency or provider performance benchmarks.
+
+### Discovered defect and regression correction
+
+During live verification, the latest released event versions lacked known schedule and release timestamps, resulting in zero calendar results despite four stored Federal Reserve events. The corrected query uses publication evidence only for released events whose schedule and release timestamps are unknown. The frontend explicitly identifies this fallback as publication time and preserves precision. All four events became accessible; three backend regression tests and one frontend regression test were added.
+
+### Acceptance boundaries
+
+Phase 7 passed the reported functional, persistence, worker, API, frontend and existing Markets/Technical Analysis regression checks. Federal Reserve news coverage remains partial; live BLS retrieval is not verified under existing access restrictions. Forecast and missing values are not manufactured. Historical workload tests remain opt-in and were skipped. The separate economic worker must be running to execute queued refresh work. No claim is made of complete economic coverage, real-time trading readiness, AI model quality, or verified trading performance.
+
+See [Phase 7.5 ingestion verification](docs/phase7-ingestion-verification.md) for the first controlled operation. Phase 7 decision record and handoff are the final closure activities.
 
 ## Design Principles
 
@@ -666,7 +825,7 @@ No independently measured Phase 6 performance benchmark or verified trading prof
 5. Make imports idempotent and historical analyses reproducible.
 6. Recover research jobs safely after worker failure while enforcing retry and cost limits.
 7. Keep database transactions short and preserve atomicity.
-8. Use PostgreSQL as the authoritative source for research-job and historical execution lease expiration.
+8. Use PostgreSQL as the authoritative source for research-job, historical execution and economic refresh lease expiration.
 9. Store secrets in local environment variables, never in committed source code.
 10. Prefer maintainability, observability, and risk-based testing over premature complexity.
 11. Keep MCP research tools read-only by default.
@@ -729,6 +888,17 @@ The database remains available across ordinary container restarts.
 
 Changing PostgreSQL environment variables after the database volume has already been initialized does not automatically change existing database credentials or names.
 
+### Economic provider configuration (Phase 7)
+
+Optional settings belong in the private project-root `.env` (never in frontend environment variables). The defaults leave both providers disabled.
+
+```dotenv
+ECONOMIC_BLS_ENABLED=false
+ECONOMIC_FEDERAL_RESERVE_ENABLED=true
+```
+
+The example enables the Federal Reserve adapter for the verified setup and leaves BLS disabled. Enable only sources that you are authorized to use. Source registration and explicit database activation are separate; starting the worker initializes official source definitions without automatically activating them. Check provider state in Research Center or `GET /api/v1/economic-context/sources` before registering a refresh.
+
 ### 3. Start the FastAPI Backend
 
 Open a PowerShell terminal:
@@ -755,11 +925,7 @@ python -m alembic upgrade head
 
 For a fresh database, this creates the application schema according to the available migrations.
 
-The Phase 3 initial migration is:
-
-```text
-e2fa48c3300a
-```
+The Phase 3 initial migration is `e2fa48c3300a`. The Phase 7 migration is `4c44f9b46ce8`; Phase 7.8 reported this revision in both application and integration test databases.
 
 Database migrations must be applied before using persistence operations that depend on the application tables.
 
@@ -773,7 +939,7 @@ After installing the backend and frontend dependencies, applying migrations, and
 .\scripts\start-marketlens.ps1
 ```
 
-The script starts the existing PostgreSQL Compose service and opens **three Windows PowerShell processes** for FastAPI, the historical refresh worker, and React/Vite. It does not install a Windows background service, apply database migrations, or schedule downloads.
+The script starts the existing PostgreSQL Compose service and opens **three Windows PowerShell processes** for FastAPI, the historical refresh worker, and React/Vite. It does not install a Windows background service, apply database migrations, or schedule downloads. Phase 7's economic ingestion worker is not started by this script; launch it separately when economic refresh execution is needed.
 
 | Service | Local address / command |
 |---|---|
@@ -782,8 +948,9 @@ The script starts the existing PostgreSQL Compose service and opens **three Wind
 | API docs | `http://127.0.0.1:8000/docs` |
 | React dashboard | `http://127.0.0.1:5173` |
 | Historical worker | `python -m app.cli.historical_refresh_worker --poll-seconds 10` |
+| Economic worker (separate terminal, from `backend/`) | `python -m app.services.economic_ingestion_worker` |
 
-Inspect each terminal window for errors. Stop the three processes with `Ctrl+C` when finished. You may leave PostgreSQL running or use `docker compose stop` from the project root.
+Inspect each terminal window for errors. Stop the three launcher processes and the economic worker (if started) with `Ctrl+C` when finished. You may leave PostgreSQL running or use `docker compose stop` from the project root.
 
 If PowerShell blocks the script for policy reasons, invoke it for that run without changing your persistent user policy:
 
@@ -793,7 +960,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-marketle
 
 ### 6. Manual Startup (Alternative)
 
-When debugging individual services, run the following in **three separate terminals**, with PostgreSQL already started.
+When debugging individual services, run the following in separate terminals, with PostgreSQL already started. Activate the backend virtual environment for each Python process.
 
 FastAPI (from `backend/`):
 
@@ -805,6 +972,12 @@ Historical worker (from `backend/`):
 
 ```powershell
 python -m app.cli.historical_refresh_worker --poll-seconds 10
+```
+
+Economic worker (from `backend/`, with the virtual environment activated; needed for queued economic refreshes):
+
+```powershell
+python -m app.services.economic_ingestion_worker
 ```
 
 React/Vite (from `frontend/`):
@@ -821,7 +994,7 @@ Example `frontend/.env.local` setting:
 VITE_API_BASE_URL=http://127.0.0.1:8000
 ```
 
-The current frontend is a TradingView-style historical research terminal. The API exposes health checks, read-only market-data queries, and historical refresh operation endpoints. Technical analysis and AI research execution remain planned.
+The current frontend is a historical research terminal with integrated technical analysis and a Research Center for economic evidence. FastAPI exposes health checks, market-data queries, historical refresh operations, technical analysis and economic context APIs. AI research execution remains planned.
 
 **Security:** `VITE_` variables are embedded into browser code. Never put private API keys, database credentials, or other secrets in frontend environment variables.
 
@@ -839,7 +1012,7 @@ python -m pytest -q
 
 The integration tests require the dedicated `marketlens_test` PostgreSQL database to be available with the expected migrated schema.
 
-The test database must remain separate from `marketlens`.
+The test database must remain separate from `marketlens`. Existing integration fixtures automatically select `marketlens_test`; do not set the normal application database configuration to `marketlens_test`. Check that the normal settings still select the application database before running Pytest.
 
 ### 8. Run Frontend Quality Checks
 
@@ -847,10 +1020,11 @@ From `frontend/`:
 
 ```powershell
 npm run lint
+npm run test
 npm run build
 ```
 
-These are the Phases 5–6 frontend acceptance commands. Vitest/Testing Library remain available for future automated frontend regression coverage; browser/manual verification is also required for chart interactions, worker-driven refresh, indicator controls and panes, market-structure overlays, and analysis error/stale-data handling.
+Phase 7 uses the existing Vitest/Testing Library infrastructure for API validation, research components and request lifecycle tests. Browser/manual verification remains important for chart interactions, indicator controls and panes, structure overlays, research filters, refresh restoration, and error/stale-data handling.
 
 ### 9. Database Backup
 
@@ -882,7 +1056,7 @@ The backup directory is excluded from Git.
 
 ### 10. Stop Local Services
 
-Stop FastAPI, Vite, and the historical refresh worker in their respective terminals using `Ctrl + C`.
+Stop FastAPI, Vite, the historical refresh worker and the economic worker (if running) in their respective terminals using `Ctrl + C`.
 
 From the project root:
 
@@ -906,7 +1080,7 @@ docker compose up -d
 
 ## Project Structure
 
-The following illustrates the principal modules and additions through Phase 6, not every repository file:
+The following illustrates the principal modules and additions through Phase 7, not every repository file:
 
 ```text
 marketlens-ai/
@@ -916,16 +1090,20 @@ marketlens-ai/
 │   │   │   ├── health_routes.py
 │   │   │   ├── market_data_routes.py
 │   │   │   ├── historical_operation_routes.py
-│   │   │   └── technical_analysis_routes.py
+│   │   │   ├── technical_analysis_routes.py
+│   │   │   └── economic_context_routes.py
 │   │   ├── cli/
 │   │   │   ├── historical_downloader.py
 │   │   │   └── historical_refresh_worker.py
 │   │   ├── core/                # Configuration and database sessions
 │   │   ├── market_data/         # Domain contracts and provider adapters
+│   │   ├── economic_context/    # Economic contracts, HTTP transport and adapters
 │   │   ├── models/              # SQLAlchemy persistence models
 │   │   ├── repositories/        # Database query and write boundaries
 │   │   ├── schemas/
-│   │   │   └── technical_analysis.py
+│   │   │   ├── technical_analysis.py
+│   │   │   ├── economic_context_query.py
+│   │   │   └── economic_refresh.py
 │   │   ├── technical_analysis/
 │   │   │   ├── contracts.py
 │   │   │   ├── exceptions.py
@@ -937,9 +1115,13 @@ marketlens-ai/
 │   │   │   ├── market_structure.py
 │   │   │   └── indicators/      # SMA, EMA, RSI, MACD, ATR
 │   │   ├── services/            # Ingestion, refresh, and query logic
-│   │   │   └── technical_analysis_service.py
+│   │   │   ├── technical_analysis_service.py
+│   │   │   ├── economic_context_query_service.py
+│   │   │   ├── economic_refresh_registration_service.py
+│   │   │   ├── economic_refresh_progress_service.py
+│   │   │   └── economic_ingestion_worker.py
 │   │   └── main.py
-│   ├── alembic/                 # Database migrations
+│   ├── migrations/              # Alembic database migrations
 │   ├── scripts/                 # Identity registration and audit utilities
 │   ├── tests/                   # Unit and PostgreSQL integration tests
 │   ├── pyproject.toml
@@ -948,13 +1130,19 @@ marketlens-ai/
 │   ├── src/
 │   │   ├── components/
 │   │   │   ├── charts/           # CandlestickChart
-│   │   │   └── market/          # Refresh, status, indicator controls, structure
+│   │   │   ├── market/          # Refresh, status, indicator controls, structure
+│   │   │   └── research/        # Research Center, calendar, news, status, refresh
 │   │   ├── hooks/
-│   │   │   └── useTechnicalAnalysis.ts
+│   │   │   ├── useTechnicalAnalysis.ts
+│   │   │   ├── useEconomicContext.ts
+│   │   │   ├── useEconomicEventDetail.ts
+│   │   │   └── useEconomicRefresh.ts
 │   │   ├── services/            # Market data and historical refresh API clients
-│   │   │   └── technicalAnalysisApi.ts
+│   │   │   ├── technicalAnalysisApi.ts
+│   │   │   └── economicContextApi.ts
 │   │   ├── types/               # Financial data contracts
-│   │   │   └── technicalAnalysis.ts
+│   │   │   ├── technicalAnalysis.ts
+│   │   │   └── economicContext.ts
 │   │   ├── utils/               # Chart conversion and freshness estimates
 │   │   │   ├── analysisRange.ts
 │   │   │   ├── analysisFingerprint.ts
@@ -990,9 +1178,9 @@ The roadmap provides the development baseline. Implementation details may be ref
 | 03 | Database Design & Persistence | Implement database schema, relationships, constraints, indexes, SQLAlchemy repositories, Alembic migrations, research-job persistence, and backup/recovery procedures. | Completed |
 | 04 | Market Data Integration | Integrate historical XAU/USD data, normalization, persistence, durable historical execution, recovery, and controlled live verification. | Completed |
 | 05 | TradingView-Style Dashboard | Build market-data query APIs, candlesticks, timeframes, pagination, worker-based refresh, freshness estimates, and dashboard recovery. | Completed |
-| 06 | Technical Analysis Engine | Implement deterministic RSI, EMA, SMA, MACD, ATR, confirmed market structure, candidate support/resistance, analysis API, and frontend integration. | Implemented; final documentation and handoff in progress |
-| 07 | Economic News & Market Context | Integrate gold-related news, US CPI, NFP, Federal Reserve events, and macroeconomic context. | Next |
-| 08 | AI Research Foundation | Integrate the OpenAI API, structured outputs, schemas, prompts, evidence handling, validation, and errors. | Planned |
+| 06 | Technical Analysis Engine | Implement deterministic RSI, EMA, SMA, MACD, ATR, confirmed market structure, candidate support/resistance, analysis API, and frontend integration. | Completed |
+| 07 | Economic News & Market Context | Implement official economic adapters, persistence, calendar/observations/news, worker, APIs and Research Center. | Completed with provider limitations; documentation closure in progress |
+| 08 | AI Research Foundation | Integrate the OpenAI API, structured outputs, schemas, prompts, evidence handling, validation, and errors. | Next after Phase 7 closure |
 | 09 | LangGraph Research Workflow | Implement stateful nodes, edges, tools, checkpointing, background workers, retries, and recovery. | Planned |
 | 10 | MCP Tool Integration | Create controlled read-only tools for market data, indicators, news, and approved research functions. | Planned |
 | 11 | Strategy Backtesting Engine | Simulate historical trades with entry/exit rules, stops, targets, spread, slippage, and performance analytics. | Planned |
@@ -1032,7 +1220,8 @@ The README is updated after each completed phase to describe **what actually exi
 - MCP tools will initially be read-only.
 - AI research must rely on evidence and disclose insufficient or stale market data.
 - Deterministic calculations must be performed in tested application code. Phase 6 analysis uses bounded, validated historical inputs, explicit availability, and versioned dataset fingerprints; it does not persist trading signals or execute orders.
-- Worker ownership, historical execution, and research report publication must use the established transaction and lease rules.
+- Worker ownership, historical and economic execution, and research report publication must use the established transaction and lease rules.
+- Economic providers must be authorized, explicitly configured and active for refresh execution; no fabricated releases, values or inferred timestamps. Publication, release, retrieval and revision availability must remain distinguishable.
 - Historical downloads remain bounded and subject to supervision; the Phase 5 worker automates pending operations only while it is running. Provider usage, total retrieval deadlines, cooldown behavior, and coverage requirements remain operational constraints.
 - Estimated freshness and market-session labels do not guarantee that prices are current, that markets are open on special holidays, or that candle coverage is complete.
 
@@ -1046,7 +1235,10 @@ The following documents preserve the technical decisions and implementation cont
 - [Phase 4 — Market Data Integration Decision Record](docs/phase4-decision-record.md)
 - [Phase 5 — TradingView-Style Dashboard Decision Record](docs/phase5-decision-record.md)
 
-Each record documents architecture, implementation decisions, verification evidence, constraints, and next-phase handoff. Record links should be added here only after the corresponding documents exist in `docs/`; the Phase 6 Decision Record is prepared during phase closure.
+- [Phase 6 — Technical Analysis Engine Decision Record](docs/phase6-decision-record.md)
+- [Phase 7.5 — Economic Ingestion Verification](docs/phase7-ingestion-verification.md)
+
+Each record documents architecture, implementation decisions, verification evidence, constraints, and next-phase handoff. Add the Phase 7 Decision Record link when that record is created during closure.
 
 For detailed database table names, columns, foreign keys, transaction rules, research-job lifecycle behavior, and backup validation, refer to the Phase 3 Decision Record and the applied Alembic migration.
 
