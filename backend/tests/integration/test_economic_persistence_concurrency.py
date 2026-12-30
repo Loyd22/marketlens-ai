@@ -10,12 +10,17 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from app.api.economic_context_routes import (
+    get_economic_provider_registry,
+)
+from app.core.database import get_session_factory
 from app.economic_context.contracts import (
     EconomicCountry,
     EconomicEventStatus,
@@ -37,16 +42,23 @@ from app.economic_context.contracts import (
     EconomicObservation as EconomicObservationContract,
 )
 from app.economic_context.exceptions import (
+    ActiveEconomicRefreshConflictError,
     EconomicRefreshOwnershipError,
+    EconomicRefreshUnavailableError,
 )
 from app.economic_context.provider_contracts import (
     EconomicProviderBatch,
     EconomicProviderCapability,
+    EconomicProviderRequest,
     ProviderCoverage,
+    ProviderEventRecord,
+    ProviderNewsRecord,
+    ProviderObservationRecord,
 )
 from app.economic_context.provider_registry import (
     EconomicProviderRegistry,
 )
+from app.main import app
 from app.models.economic_context import (
     EconomicEvent,
     EconomicEventVersion,
@@ -60,6 +72,9 @@ from app.models.economic_refresh import (
     EconomicRefreshOperation,
     EconomicRefreshUnit,
 )
+from app.repositories.economic_context_query_repository import (
+    EconomicContextQueryRepository,
+)
 from app.repositories.economic_refresh_lifecycle_repository import (
     EconomicRefreshLifecycleRepository,
 )
@@ -70,6 +85,12 @@ from app.repositories.economic_refresh_unit_repository import (
     EconomicRefreshUnitRepository,
     ImportOutcomeCounts,
 )
+from app.schemas.economic_refresh import (
+    EconomicRefreshRequest,
+)
+from app.services.economic_context_query_service import (
+    EconomicContextQueryService,
+)
 from app.services.economic_import_persistence_service import (
     EconomicExecutionContext,
     EconomicImportPersistenceService,
@@ -79,6 +100,16 @@ from app.services.economic_ingestion_execution_service import (
 )
 from app.services.economic_ingestion_worker import (
     EconomicIngestionWorker,
+)
+from app.services.economic_refresh_progress_service import (
+    EconomicRefreshOperationNotFoundError,
+    EconomicRefreshProgressService,
+)
+from app.services.economic_refresh_registration_service import (
+    EconomicRefreshRegistrationService,
+)
+from app.services.economic_source_initialization_service import (
+    EconomicSourceInitializationService,
 )
 
 START = datetime(2026, 2, 1, tzinfo=UTC)
@@ -973,3 +1004,1255 @@ def test_worker_recovers_and_resumes_abandoned_operation(
         assert attempts[1].status == "completed"
 
         assert attempts[1].attempt_number == 2
+
+
+def test_economic_query_uses_consistent_read_only_snapshot(
+    isolated_engine,
+    monkeypatch,
+):
+    """Hindi nagbabago ang query snapshot habang may concurrent writer."""
+
+    seed_operation(
+        isolated_engine,
+        capability="news",
+    )
+
+    factory = sessionmaker(
+        bind=isolated_engine,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+    provider = Mock()
+
+    provider.code = "test_concurrency_provider"
+
+    provider.capabilities = frozenset(
+        {
+            EconomicProviderCapability.NEWS,
+        }
+    )
+
+    registry = EconomicProviderRegistry([provider])
+
+    service = EconomicContextQueryService(
+        factory,
+        registry,
+    )
+
+    original_list_sources = EconomicContextQueryRepository.list_sources
+
+    writer_committed = False
+
+    def list_sources_with_concurrent_writer(
+        repository,
+    ):
+        """Mag-commit ng bagong attempt habang active ang reader."""
+
+        nonlocal writer_committed
+
+        # Tiyaking totoong read-only at repeatable-read ang transaction.
+        isolation = repository._session.scalar(text("SHOW transaction_isolation"))
+
+        read_only = repository._session.scalar(text("SHOW transaction_read_only"))
+
+        assert isolation == "repeatable read"
+
+        assert read_only == "on"
+
+        sources = original_list_sources(repository)
+
+        if not writer_committed:
+            # Gumamit ng independent transaction para sa writer.
+            claim_and_start(
+                isolated_engine,
+                worker_id="snapshot-test-writer",
+            )
+
+            writer_committed = True
+
+        return sources
+
+    monkeypatch.setattr(
+        EconomicContextQueryRepository,
+        "list_sources",
+        list_sources_with_concurrent_writer,
+    )
+
+    first = service.list_sources()
+
+    first_source = next(
+        source
+        for source in first.sources
+        if source.provider_code == "test_concurrency_provider"
+    )
+
+    assert writer_committed is True
+
+    assert len(first_source.freshness) == 1
+
+    # Hindi pa visible ang newly committed attempt sa first snapshot.
+    assert first_source.freshness[0].last_attempt_at is None
+
+    second = service.list_sources()
+
+    second_source = next(
+        source
+        for source in second.sources
+        if source.provider_code == "test_concurrency_provider"
+    )
+
+    # Visible na ang committed attempt sa bagong snapshot.
+    assert second_source.freshness[0].last_attempt_status == "running"
+
+    assert second_source.freshness[0].last_attempt_at is not None
+
+    provider.fetch.assert_not_called()
+
+
+def make_refresh_api_services(
+    engine: Engine,
+    *,
+    source_active: bool = True,
+    register_source: bool = True,
+):
+    """Gumawa ng real database services at fake provider adapter."""
+
+    factory = sessionmaker(
+        bind=engine,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+    provider = Mock()
+
+    provider.code = "test_concurrency_provider"
+
+    provider.capabilities = frozenset(
+        {
+            EconomicProviderCapability.CALENDAR,
+            EconomicProviderCapability.OBSERVATIONS,
+            EconomicProviderCapability.NEWS,
+        }
+    )
+
+    registry = EconomicProviderRegistry([provider])
+
+    if register_source:
+        with factory.begin() as session:
+            session.add(
+                EconomicSource(
+                    code=provider.code,
+                    name="Test Concurrency Provider",
+                    is_active=source_active,
+                )
+            )
+
+    registration = EconomicRefreshRegistrationService(
+        factory,
+        registry,
+    )
+
+    progress = EconomicRefreshProgressService(factory)
+
+    return (
+        factory,
+        provider,
+        registration,
+        progress,
+    )
+
+
+def make_refresh_api_request():
+    """Gumawa ng bounded historical refresh request."""
+
+    return EconomicRefreshRequest(
+        requested_start=START,
+        requested_end=END,
+    )
+
+
+def test_refresh_registration_commits_and_reuses_operation(
+    isolated_engine,
+):
+    """Dapat durable at duplicate-safe ang refresh registration."""
+
+    (
+        _,
+        provider,
+        registration,
+        progress,
+    ) = make_refresh_api_services(isolated_engine)
+
+    first = registration.register(make_refresh_api_request())
+
+    second = registration.register(make_refresh_api_request())
+
+    assert first.created is True
+
+    assert second.created is False
+
+    assert first.operation_id == second.operation_id
+
+    assert first.unit_ids == second.unit_ids
+
+    assert len(first.unit_ids) == 3
+
+    active = progress.get_active()
+
+    assert active is not None
+
+    assert active.operation_id == first.operation_id
+
+    assert active.status == "pending"
+
+    assert active.progress.pending == 3
+
+    assert active.progress.progress_percentage == 0
+
+    assert active.counts.received_count == 0
+
+    latest = progress.get_latest()
+
+    assert latest is not None
+
+    assert latest.operation_id == first.operation_id
+
+    provider.fetch.assert_not_called()
+
+
+def test_refresh_registration_rejects_conflicting_range(
+    isolated_engine,
+):
+    """I-reject ang different request habang may active operation."""
+
+    (
+        _,
+        _,
+        registration,
+        progress,
+    ) = make_refresh_api_services(isolated_engine)
+
+    first = registration.register(make_refresh_api_request())
+
+    with pytest.raises(ActiveEconomicRefreshConflictError):
+        registration.register(
+            EconomicRefreshRequest(
+                requested_start=START,
+                requested_end=END + timedelta(days=1),
+            )
+        )
+
+    active = progress.get_active()
+
+    assert active.operation_id == first.operation_id
+
+
+@pytest.mark.parametrize(
+    "register_source",
+    [True, False],
+)
+def test_refresh_registration_unavailable_provider(
+    isolated_engine,
+    register_source,
+):
+    """Walang orphan refresh kapag unavailable ang provider."""
+
+    (
+        _,
+        provider,
+        registration,
+        progress,
+    ) = make_refresh_api_services(
+        isolated_engine,
+        source_active=False,
+        register_source=register_source,
+    )
+
+    with pytest.raises(EconomicRefreshUnavailableError):
+        registration.register(make_refresh_api_request())
+
+    assert progress.get_active() is None
+
+    assert progress.get_latest() is None
+
+    provider.fetch.assert_not_called()
+
+
+def test_concurrent_api_refresh_registration(
+    isolated_engine,
+):
+    """Isang operation lamang ang ma-register ng concurrent clients."""
+
+    (
+        _,
+        provider,
+        registration,
+        progress,
+    ) = make_refresh_api_services(isolated_engine)
+
+    barrier = Barrier(2)
+
+    def register_worker():
+        """Mag-register gamit ang independent application transaction."""
+
+        barrier.wait(timeout=5)
+
+        return registration.register(make_refresh_api_request())
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first_future = executor.submit(register_worker)
+
+        second_future = executor.submit(register_worker)
+
+        first = first_future.result(timeout=15)
+
+        second = second_future.result(timeout=15)
+
+    assert first.operation_id == second.operation_id
+
+    assert sorted(
+        [
+            first.created,
+            second.created,
+        ]
+    ) == [False, True]
+
+    assert first.unit_ids == second.unit_ids
+
+    active = progress.get_active()
+
+    assert active.progress.total == 3
+
+    provider.fetch.assert_not_called()
+
+
+def test_refresh_progress_partial_result_and_safe_diagnostics(
+    isolated_engine,
+):
+    """Ibalik ang persisted accounting nang walang raw error exposure."""
+
+    operation_id = seed_operation(
+        isolated_engine,
+        capability="news",
+    )
+
+    context = claim_and_start(
+        isolated_engine,
+        worker_id="progress-test-worker",
+    )
+
+    def write_records(writer):
+        """Mag-persist ng synthetic news evidence."""
+
+        _, created = writer.append_news(
+            make_article(),
+            article_key="progress-test-article",
+        )
+
+        assert created is True
+
+        return ImportOutcomeCounts(
+            received_count=1,
+            inserted_count=1,
+        )
+
+    with transaction(isolated_engine) as session:
+        EconomicImportPersistenceService(session).persist_and_finish(
+            context=context,
+            write_records=write_records,
+            status="partial",
+            failure_code="partial_coverage",
+            error_message="synthetic-private-debug-information",
+        )
+
+        EconomicRefreshLifecycleRepository(session).settle_owned(
+            operation_id=context.operation_id,
+            worker_id=context.worker_id,
+            lease_token=context.lease_token,
+        )
+
+    factory = sessionmaker(
+        bind=isolated_engine,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+    service = EconomicRefreshProgressService(factory)
+
+    result = service.get_status(operation_id)
+
+    assert result.status == "partial"
+
+    assert result.progress.total == 1
+
+    assert result.progress.partial == 1
+
+    assert result.progress.progress_percentage == 100
+
+    assert result.counts.received_count == 1
+
+    assert result.counts.persisted_count == 1
+
+    attempt = result.units[0].attempts[0]
+
+    assert attempt.failure_code == "partial_coverage"
+
+    assert attempt.has_diagnostic is True
+
+    assert attempt.message == "The provider returned incomplete coverage."
+
+    payload = result.model_dump_json()
+
+    assert "synthetic-private-debug-information" not in payload
+
+    assert "lease_token" not in payload
+
+    assert "execution_token" not in payload
+
+    assert service.get_active() is None
+
+    latest = service.get_latest()
+
+    assert latest.operation_id == operation_id
+
+
+def test_refresh_progress_retry_wait(
+    isolated_engine,
+):
+    """Ipakita ang persisted retry schedule at unfinished progress."""
+
+    operation_id = seed_operation(
+        isolated_engine,
+        capability="news",
+    )
+
+    context = claim_and_start(
+        isolated_engine,
+        worker_id="retry-progress-worker",
+    )
+
+    with transaction(isolated_engine) as session:
+        EconomicRefreshUnitRepository(session).finish_attempt(
+            operation_id=context.operation_id,
+            unit_id=context.unit_id,
+            attempt_id=context.attempt_id,
+            worker_id=context.worker_id,
+            lease_token=context.lease_token,
+            execution_token=context.execution_token,
+            status="failed",
+            counts=ImportOutcomeCounts(),
+            failure_code="provider_timeout",
+            error_message="Synthetic provider timeout.",
+            retry_delay_seconds=30,
+        )
+
+        EconomicRefreshLifecycleRepository(session).settle_owned(
+            operation_id=context.operation_id,
+            worker_id=context.worker_id,
+            lease_token=context.lease_token,
+        )
+
+    factory = sessionmaker(
+        bind=isolated_engine,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+    service = EconomicRefreshProgressService(factory)
+
+    result = service.get_active()
+
+    assert result is not None
+
+    assert result.operation_id == operation_id
+
+    assert result.status == "retry_wait"
+
+    assert result.progress.retry_wait == 1
+
+    assert result.progress.progress_percentage == 0
+
+    unit = result.units[0]
+
+    assert unit.next_retry_at is not None
+
+    assert unit.attempts[0].status == "failed"
+
+    assert unit.attempts[0].failure_code == "provider_timeout"
+
+
+def test_refresh_progress_missing_operation(
+    isolated_engine,
+):
+    """Normal ang empty queue at explicit missing-operation error."""
+
+    factory = sessionmaker(
+        bind=isolated_engine,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+    service = EconomicRefreshProgressService(factory)
+
+    assert service.get_active() is None
+
+    assert service.get_latest() is None
+
+    with pytest.raises(EconomicRefreshOperationNotFoundError):
+        service.get_status(9_223_372_036_854_775_807)
+
+
+# ============================================================
+# Economic Context API Integration Tests
+# ============================================================
+
+
+ECONOMIC_API_URL = "/api/v1/economic-context"
+
+API_EVENT_KEY = "synthetic-api-fed-rate-decision"
+
+API_EVENT_DATE = date(2026, 2, 5)
+
+API_RELEASE_TIME = datetime(
+    2026,
+    2,
+    5,
+    15,
+    0,
+    tzinfo=UTC,
+)
+
+API_REFRESH_PAYLOAD = {
+    "requested_start": START.isoformat(),
+    "requested_end": END.isoformat(),
+}
+
+API_DATE_FILTERS = {
+    "start_date": "2026-02-01",
+    "end_date": "2026-02-11",
+}
+
+
+def make_api_test_provenance(
+    *,
+    retrieved_at: datetime,
+    published: bool = True,
+) -> EconomicProvenance:
+    """Gumawa ng synthetic source provenance para sa integration tests."""
+
+    published_at = (
+        EconomicTimestamp(
+            value=API_RELEASE_TIME,
+            precision=TimestampPrecision.MINUTE,
+        )
+        if published
+        else EconomicTimestamp()
+    )
+
+    return EconomicProvenance(
+        provider_code="federal_reserve",
+        publisher="Synthetic Test Publisher",
+        source_url="https://example.com/synthetic-economic-release",
+        retrieved_at=retrieved_at,
+        published_at=published_at,
+    )
+
+
+def make_api_test_event(
+    *,
+    released: bool,
+) -> EconomicEventContract:
+    """Gumawa ng scheduled o released version ng parehong test event."""
+
+    if released:
+        retrieved_at = API_RELEASE_TIME + timedelta(hours=1)
+
+        released_at = EconomicTimestamp(
+            value=API_RELEASE_TIME,
+            precision=TimestampPrecision.MINUTE,
+        )
+
+        status = EconomicEventStatus.RELEASED
+
+    else:
+        retrieved_at = START + timedelta(days=1)
+
+        released_at = EconomicTimestamp()
+
+        status = EconomicEventStatus.SCHEDULED
+
+    return EconomicEventContract(
+        event_key=API_EVENT_KEY,
+        country=EconomicCountry.US,
+        event_type=EconomicEventType.FED_RATE_DECISION,
+        title="Synthetic Federal Reserve Rate Decision",
+        status=status,
+        reference_period=None,
+        scheduled_at=EconomicTimestamp(
+            value=API_EVENT_DATE,
+            precision=TimestampPrecision.DATE_ONLY,
+        ),
+        released_at=released_at,
+        provenance=make_api_test_provenance(
+            retrieved_at=retrieved_at,
+            published=released,
+        ),
+    )
+
+
+def make_api_test_observation(
+    *,
+    value: Decimal,
+    retrieved_at: datetime,
+) -> EconomicObservationContract:
+    """Gumawa ng synthetic numerical observation na may provenance."""
+
+    return EconomicObservationContract(
+        event_key=API_EVENT_KEY,
+        indicator=EconomicIndicator.FED_RATE_LOWER,
+        value_type=EconomicValueType.ACTUAL,
+        value=value,
+        reference_period=None,
+        provenance=make_api_test_provenance(
+            retrieved_at=retrieved_at,
+        ),
+    )
+
+
+def make_api_test_provider() -> Mock:
+    """Gumawa ng fake provider na may tatlong supported capabilities."""
+
+    provider = Mock()
+
+    provider.code = "federal_reserve"
+
+    provider.capabilities = frozenset(
+        {
+            EconomicProviderCapability.CALENDAR,
+            EconomicProviderCapability.OBSERVATIONS,
+            EconomicProviderCapability.NEWS,
+        }
+    )
+
+    def fetch(
+        request: EconomicProviderRequest,
+    ) -> EconomicProviderBatch:
+        """Magbalik ng deterministic test records ayon sa capability."""
+
+        if request.capability == EconomicProviderCapability.CALENDAR:
+            return EconomicProviderBatch(
+                provider_code=provider.code,
+                request=request,
+                coverage=ProviderCoverage.COMPLETE,
+                events=(
+                    ProviderEventRecord(
+                        data=make_api_test_event(released=False),
+                        version_key="synthetic-scheduled-v1",
+                    ),
+                ),
+            )
+
+        if request.capability == EconomicProviderCapability.OBSERVATIONS:
+            return EconomicProviderBatch(
+                provider_code=provider.code,
+                request=request,
+                coverage=ProviderCoverage.COMPLETE,
+                events=(
+                    ProviderEventRecord(
+                        data=make_api_test_event(released=True),
+                        version_key="synthetic-released-v2",
+                    ),
+                ),
+                observations=(
+                    ProviderObservationRecord(
+                        data=make_api_test_observation(
+                            value=Decimal("2.50"),
+                            retrieved_at=(API_RELEASE_TIME + timedelta(hours=1)),
+                        ),
+                        version_key="synthetic-observation-v1",
+                    ),
+                    ProviderObservationRecord(
+                        data=make_api_test_observation(
+                            value=Decimal("2.75"),
+                            retrieved_at=(API_RELEASE_TIME + timedelta(days=1)),
+                        ),
+                        version_key="synthetic-observation-v2",
+                    ),
+                ),
+            )
+
+        if request.capability == EconomicProviderCapability.NEWS:
+            article = EconomicNewsArticleContract(
+                headline="Synthetic Monetary Policy Announcement",
+                description="Test fixture only. Not real economic news.",
+                category=EconomicNewsCategory.MONETARY_POLICY,
+                provenance=make_api_test_provenance(
+                    retrieved_at=(API_RELEASE_TIME + timedelta(hours=2)),
+                ),
+            )
+
+            return EconomicProviderBatch(
+                provider_code=provider.code,
+                request=request,
+                coverage=ProviderCoverage.COMPLETE,
+                articles=(
+                    ProviderNewsRecord(
+                        data=article,
+                        article_key="synthetic-api-news",
+                    ),
+                ),
+            )
+
+        raise AssertionError("Unexpected provider capability.")
+
+    provider.fetch.side_effect = fetch
+
+    return provider
+
+
+@pytest.fixture
+def economic_api_context(
+    isolated_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[
+    tuple[
+        TestClient,
+        sessionmaker[Session],
+        Mock,
+        EconomicProviderRegistry,
+    ]
+]:
+    """Ihanda ang real API at isolated database na may fake provider."""
+
+    factory = sessionmaker(
+        bind=isolated_engine,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+    provider = make_api_test_provider()
+
+    registry = EconomicProviderRegistry([provider])
+
+    # I-register at i-activate ang test provider sa isolated schema.
+    with factory.begin() as session:
+        initialization = EconomicSourceInitializationService(
+            session,
+            registry,
+        )
+
+        initialization.initialize()
+
+        initialization.set_source_active(
+            "federal_reserve",
+            is_active=True,
+        )
+
+    # Palitan lamang ang database at provider dependencies.
+    # Real pa rin ang routes, services, at repositories.
+
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_session_factory,
+        lambda: factory,
+    )
+
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_economic_provider_registry,
+        lambda: registry,
+    )
+
+    with TestClient(app) as client:
+        yield (
+            client,
+            factory,
+            provider,
+            registry,
+        )
+
+
+def test_economic_api_refresh_to_research(
+    economic_api_context,
+):
+    """I-test ang buong API, worker, persistence at retrieval lifecycle."""
+
+    client, factory, provider, registry = economic_api_context
+
+    # ========================================================
+    # 1. Initial empty state
+    # ========================================================
+
+    active = client.get(
+        f"{ECONOMIC_API_URL}/refresh-operations/active",
+    )
+
+    assert active.status_code == 200
+    assert active.json() is None
+
+    latest = client.get(
+        f"{ECONOMIC_API_URL}/refresh-operations/latest",
+    )
+
+    assert latest.status_code == 200
+    assert latest.json() is None
+
+    # ========================================================
+    # 2. Register a new refresh operation
+    # ========================================================
+
+    registered = client.post(
+        f"{ECONOMIC_API_URL}/refresh-operations",
+        json=API_REFRESH_PAYLOAD,
+    )
+
+    assert registered.status_code == 201, registered.text
+
+    registration = registered.json()
+
+    operation_id = registration["operation_id"]
+
+    assert registration["created"] is True
+    assert registration["status"] == "pending"
+    assert len(registration["unit_ids"]) == 3
+
+    # Hindi dapat direktang tumawag sa provider ang API.
+    provider.fetch.assert_not_called()
+
+    # ========================================================
+    # 3. Duplicate registration must reuse the operation
+    # ========================================================
+
+    reused = client.post(
+        f"{ECONOMIC_API_URL}/refresh-operations",
+        json=API_REFRESH_PAYLOAD,
+    )
+
+    assert reused.status_code == 200
+
+    assert reused.json()["operation_id"] == operation_id
+    assert reused.json()["created"] is False
+
+    assert reused.json()["unit_ids"] == registration["unit_ids"]
+
+    # ========================================================
+    # 4. Reject conflicting active refresh
+    # ========================================================
+
+    conflicting = client.post(
+        f"{ECONOMIC_API_URL}/refresh-operations",
+        json={
+            "requested_start": (START + timedelta(days=1)).isoformat(),
+            "requested_end": END.isoformat(),
+        },
+    )
+
+    assert conflicting.status_code == 409
+
+    # Isang operation lamang ang dapat nasa database.
+    with factory() as session:
+        operation_count = session.scalar(
+            select(func.count()).select_from(EconomicRefreshOperation)
+        )
+
+        unit_count = session.scalar(
+            select(func.count()).select_from(EconomicRefreshUnit)
+        )
+
+        assert operation_count == 1
+        assert unit_count == 3
+
+    # ========================================================
+    # 5. Retrieve pending progress
+    # ========================================================
+
+    pending = client.get(
+        f"{ECONOMIC_API_URL}/refresh-operations/{operation_id}",
+    )
+
+    assert pending.status_code == 200
+
+    pending_payload = pending.json()
+
+    assert pending_payload["status"] == "pending"
+    assert pending_payload["progress"]["total"] == 3
+    assert pending_payload["progress"]["pending"] == 3
+
+    assert pending_payload["counts"]["received_count"] == 0
+
+    provider.fetch.assert_not_called()
+
+    # ========================================================
+    # 6. Execute the real ingestion worker
+    # ========================================================
+
+    execution_service = EconomicIngestionExecutionService(
+        factory,
+        registry,
+    )
+
+    worker = EconomicIngestionWorker(
+        factory,
+        execution_service,
+    )
+
+    result = worker.run_once()
+
+    assert result is not None
+    assert result.operation_id == operation_id
+    assert result.status == "completed"
+
+    # Isang fetch para sa bawat capability.
+    assert provider.fetch.call_count == 3
+
+    # ========================================================
+    # 7. Retrieve completed operation
+    # ========================================================
+
+    completed = client.get(
+        f"{ECONOMIC_API_URL}/refresh-operations/{operation_id}",
+    )
+
+    assert completed.status_code == 200
+
+    completed_payload = completed.json()
+
+    assert completed_payload["status"] == "completed"
+
+    assert completed_payload["progress"]["total"] == 3
+    assert completed_payload["progress"]["completed"] == 3
+
+    # Tatlong bagong records at dalawang revisions.
+    counts = completed_payload["counts"]
+
+    assert counts["received_count"] == 5
+    assert counts["inserted_count"] == 3
+    assert counts["revision_count"] == 2
+    assert counts["duplicate_count"] == 0
+    assert counts["rejected_count"] == 0
+    assert counts["conflict_count"] == 0
+
+    assert all(unit["status"] == "completed" for unit in completed_payload["units"])
+
+    assert "lease_token" not in completed.text
+    assert "execution_token" not in completed.text
+    assert "worker_id" not in completed.text
+
+    # ========================================================
+    # 8. Validate active and latest endpoints
+    # ========================================================
+
+    active = client.get(
+        f"{ECONOMIC_API_URL}/refresh-operations/active",
+    )
+
+    assert active.status_code == 200
+    assert active.json() is None
+
+    latest = client.get(
+        f"{ECONOMIC_API_URL}/refresh-operations/latest",
+    )
+
+    assert latest.status_code == 200
+
+    assert latest.json()["operation_id"] == operation_id
+    assert latest.json()["status"] == "completed"
+
+    # ========================================================
+    # 9. Retrieve the economic calendar
+    # ========================================================
+
+    events = client.get(
+        f"{ECONOMIC_API_URL}/events",
+        params={
+            **API_DATE_FILTERS,
+            "provider_code": "federal_reserve",
+            "event_type": "fed_rate_decision",
+            "status": "released",
+        },
+    )
+
+    assert events.status_code == 200, events.text
+
+    event_items = events.json()["items"]
+
+    assert len(event_items) == 1
+
+    event = event_items[0]
+
+    event_id = event["event_id"]
+
+    assert event["event_key"] == API_EVENT_KEY
+    assert event["status"] == "released"
+
+    # Dapat mapanatili ang original date-only schedule.
+    assert event["scheduled"]["precision"] == "date_only"
+    assert event["scheduled"]["date"] == "2026-02-05"
+    assert event["scheduled"]["at"] is None
+
+    assert event["released"]["precision"] == "minute"
+
+    # Hindi dapat bumalik ang lumang scheduled version.
+    scheduled_events = client.get(
+        f"{ECONOMIC_API_URL}/events",
+        params={
+            **API_DATE_FILTERS,
+            "status": "scheduled",
+        },
+    )
+
+    assert scheduled_events.status_code == 200
+    assert scheduled_events.json()["items"] == []
+
+    # ========================================================
+    # 10. Retrieve event details and latest observation
+    # ========================================================
+
+    detail = client.get(
+        f"{ECONOMIC_API_URL}/events/{event_id}",
+        params={
+            "provider_code": "federal_reserve",
+        },
+    )
+
+    assert detail.status_code == 200, detail.text
+
+    detail_payload = detail.json()
+
+    assert detail_payload["event_id"] == event_id
+    assert len(detail_payload["observations"]) == 1
+
+    observation_group = detail_payload["observations"][0]
+
+    actual = observation_group["actual"]
+
+    assert actual is not None
+
+    # Decimal values must remain strings in the API.
+    assert isinstance(actual["value"], str)
+
+    assert Decimal(actual["value"]) == Decimal("2.75")
+
+    # Huwag gumawa ng missing forecast o previous values.
+    assert observation_group["forecast"] is None
+    assert observation_group["previous"] is None
+
+    observation_id = actual["observation_id"]
+
+    # ========================================================
+    # 11. Retrieve historical event versions
+    # ========================================================
+
+    first_page = client.get(
+        f"{ECONOMIC_API_URL}/events/{event_id}/versions",
+        params={
+            "limit": 1,
+            "offset": 0,
+        },
+    )
+
+    assert first_page.status_code == 200
+
+    first_payload = first_page.json()
+
+    assert len(first_payload["items"]) == 1
+
+    assert first_payload["pagination"]["has_more"] is True
+
+    assert first_payload["items"][0]["status"] == "released"
+
+    second_page = client.get(
+        f"{ECONOMIC_API_URL}/events/{event_id}/versions",
+        params={
+            "limit": 1,
+            "offset": 1,
+        },
+    )
+
+    assert second_page.status_code == 200
+
+    second_payload = second_page.json()
+
+    assert second_payload["items"][0]["status"] == "scheduled"
+
+    assert second_payload["pagination"]["has_more"] is False
+
+    # ========================================================
+    # 12. Retrieve numerical revision history
+    # ========================================================
+
+    revisions = client.get(
+        (f"{ECONOMIC_API_URL}/observations/{observation_id}/versions"),
+    )
+
+    assert revisions.status_code == 200, revisions.text
+
+    revision_items = revisions.json()["items"]
+
+    assert len(revision_items) == 2
+
+    # Latest retrieved revision muna, hindi original value.
+    assert [Decimal(item["value"]) for item in revision_items] == [
+        Decimal("2.75"),
+        Decimal("2.50"),
+    ]
+
+    # ========================================================
+    # 13. Retrieve economic news
+    # ========================================================
+
+    news = client.get(
+        f"{ECONOMIC_API_URL}/news",
+        params={
+            **API_DATE_FILTERS,
+            "category": "monetary_policy",
+        },
+    )
+
+    assert news.status_code == 200, news.text
+
+    articles = news.json()["items"]
+
+    assert len(articles) == 1
+
+    article = articles[0]
+
+    assert article["headline"] == ("Synthetic Monetary Policy Announcement")
+
+    assert article["provenance"]["provider_code"] == ("federal_reserve")
+
+    assert article["provenance"]["source_url"] == (
+        "https://example.com/synthetic-economic-release"
+    )
+
+    # ========================================================
+    # 14. Check provider availability and freshness history
+    # ========================================================
+
+    sources = client.get(
+        f"{ECONOMIC_API_URL}/sources",
+    )
+
+    assert sources.status_code == 200
+
+    source = next(
+        item
+        for item in sources.json()["sources"]
+        if item["provider_code"] == "federal_reserve"
+    )
+
+    assert source["configured"] is True
+    assert source["registered"] is True
+    assert source["available"] is True
+
+    freshness = source["freshness"]
+
+    assert {item["capability"] for item in freshness} == {
+        "calendar",
+        "observations",
+        "news",
+    }
+
+    assert all(item["last_attempt_at"] is not None for item in freshness)
+
+    assert all(item["last_result_at"] is not None for item in freshness)
+
+    # ========================================================
+    # 15. Historical records remain readable after deactivation
+    # ========================================================
+
+    with factory.begin() as session:
+        initialization = EconomicSourceInitializationService(
+            session,
+            registry,
+        )
+
+        initialization.set_source_active(
+            "federal_reserve",
+            is_active=False,
+        )
+
+    historical = client.get(
+        f"{ECONOMIC_API_URL}/events/{event_id}",
+    )
+
+    assert historical.status_code == 200
+
+    assert historical.json()["event_id"] == event_id
+
+    sources = client.get(
+        f"{ECONOMIC_API_URL}/sources",
+    )
+
+    disabled_source = next(
+        item
+        for item in sources.json()["sources"]
+        if item["provider_code"] == "federal_reserve"
+    )
+
+    assert disabled_source["available"] is False
+
+    # Walang additional provider calls mula sa read-only endpoints.
+    assert provider.fetch.call_count == 3
+
+
+def test_economic_api_unavailable_provider_rolls_back(
+    economic_api_context,
+):
+    """Tiyaking walang orphan operation kapag unavailable ang provider."""
+
+    client, factory, provider, registry = economic_api_context
+
+    # I-deactivate ang nag-iisang configured provider.
+    with factory.begin() as session:
+        initialization = EconomicSourceInitializationService(
+            session,
+            registry,
+        )
+
+        initialization.set_source_active(
+            "federal_reserve",
+            is_active=False,
+        )
+
+    response = client.post(
+        f"{ECONOMIC_API_URL}/refresh-operations",
+        json=API_REFRESH_PAYLOAD,
+    )
+
+    assert response.status_code == 503, response.text
+
+    # Tiyaking rolled back ang incomplete operation.
+    with factory() as session:
+        operation_count = session.scalar(
+            select(func.count()).select_from(EconomicRefreshOperation)
+        )
+
+        unit_count = session.scalar(
+            select(func.count()).select_from(EconomicRefreshUnit)
+        )
+
+        attempt_count = session.scalar(
+            select(func.count()).select_from(EconomicImportAttempt)
+        )
+
+        assert operation_count == 0
+        assert unit_count == 0
+        assert attempt_count == 0
+
+    active = client.get(
+        f"{ECONOMIC_API_URL}/refresh-operations/active",
+    )
+
+    assert active.status_code == 200
+    assert active.json() is None
+
+    latest = client.get(
+        f"{ECONOMIC_API_URL}/refresh-operations/latest",
+    )
+
+    assert latest.status_code == 200
+    assert latest.json() is None
+
+    provider.fetch.assert_not_called()

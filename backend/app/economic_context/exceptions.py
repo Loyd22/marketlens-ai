@@ -71,3 +71,11 @@ class EconomicIngestionError(EconomicContextError):
 
 class EconomicRefreshOwnershipError(EconomicIngestionError):
     """Error kapag wala nang valid execution ownership ang worker."""
+
+
+class ActiveEconomicRefreshConflictError(EconomicDataConflictError):
+    """Error kapag may conflicting active economic refresh."""
+
+
+class EconomicRefreshUnavailableError(InvalidEconomicContractError):
+    """Error kapag walang available economic refresh provider."""

@@ -9,6 +9,7 @@ from app.economic_context.bls_calendar import (
     BLS_PUBLISHER,
 )
 from app.economic_context.exceptions import (
+    EconomicRefreshUnavailableError,
     InvalidEconomicContractError,
     UnsupportedEconomicProviderRequestError,
 )
@@ -139,7 +140,7 @@ class EconomicSourceInitializationService:
             source = self._repository.get_by_code(provider_code)
 
             if source is None:
-                raise InvalidEconomicContractError(
+                raise EconomicRefreshUnavailableError(
                     f"Economic source '{provider_code}' has not been initialized."
                 )
 

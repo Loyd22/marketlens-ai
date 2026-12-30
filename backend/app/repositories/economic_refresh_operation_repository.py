@@ -8,7 +8,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.economic_context.exceptions import (
-    EconomicDataConflictError,
+    ActiveEconomicRefreshConflictError,
     EconomicRefreshOwnershipError,
     InvalidEconomicContractError,
 )
@@ -104,6 +104,20 @@ class EconomicRefreshOperationRepository:
 
         return self.session.scalar(statement)
 
+    def get_latest(
+        self,
+    ) -> EconomicRefreshOperation | None:
+        """Kunin ang pinakabagong registered economic refresh."""
+
+        statement = (
+            select(EconomicRefreshOperation)
+            .order_by(EconomicRefreshOperation.id.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+
+        return self.session.scalar(statement)
+
     def enqueue(
         self,
         *,
@@ -144,13 +158,13 @@ class EconomicRefreshOperationRepository:
         existing = self.get_active()
 
         if existing is None:
-            raise EconomicDataConflictError(
+            raise ActiveEconomicRefreshConflictError(
                 "Active operation changed during enqueue. Retry the request."
             )
 
-        # Huwag pag-isahin ang magkaibang requested date ranges.
+        # Huwag pagsamahin ang magkaibang requested date ranges.
         if existing.requested_start != start or existing.requested_end != end:
-            raise EconomicDataConflictError(
+            raise ActiveEconomicRefreshConflictError(
                 "An economic refresh operation is already "
                 "active for a different date range."
             )

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.economic_context.exceptions import (
     EconomicDataConflictError,
+    EconomicRefreshUnavailableError,
     InvalidEconomicContractError,
 )
 from app.economic_context.provider_contracts import (
@@ -132,7 +133,7 @@ class EconomicRefreshPlanningService:
         sources = self._sources.list_available_sources()
 
         if not sources:
-            raise InvalidEconomicContractError(
+            raise EconomicRefreshUnavailableError(
                 "No economic providers are currently available."
             )
 

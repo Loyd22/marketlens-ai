@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.economic_context.exceptions import (
     EconomicDataConflictError,
     EconomicRefreshOwnershipError,
+    EconomicRefreshUnavailableError,
     InvalidEconomicContractError,
 )
 from app.models.economic_context import EconomicSource
@@ -216,7 +217,7 @@ class EconomicRefreshUnitRepository:
         )
 
         if source is None or not source.is_active:
-            raise InvalidEconomicContractError(
+            raise EconomicRefreshUnavailableError(
                 "Refresh unit requires an active economic source."
             )
 
