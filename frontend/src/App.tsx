@@ -1,6 +1,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CandlestickChart } from './components/charts/CandlestickChart'
+import { ResearchCenter } from './components/research/ResearchCenter'
 import { toChartCandles } from './utils/chartCandles'
 import type { ChartCandle } from './utils/chartCandles'
 
@@ -1014,8 +1015,10 @@ function App() {
                   <div className="research-section">
                     <span className="section-index">02 / FUNDAMENTALS</span>
                     <h3>Economic Events</h3>
-                    <p>Economic news and events are not connected yet.</p>
-                    <span className="pending-label">Planned</span>
+                    <p>Explore stored economic releases, observations and official news.</p>
+                    <button type="button" className="retry-button" onClick={() => setWorkspace('Research')}>
+                      Open Research Center
+                    </button>
                   </div>
 
                   <div className="research-section">
@@ -1029,6 +1032,8 @@ function App() {
                 </aside>
               </div>
             </>
+          ) : workspace === 'Research' ? (
+            <ResearchCenter />
           ) : (
             <section className="future-workspace">
               <span className="eyebrow">MARKETLENS WORKSPACE</span>
