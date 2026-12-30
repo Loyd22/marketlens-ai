@@ -17,7 +17,7 @@ export function EconomicCalendar({ sources, selected, onSelect, revision }: {
   }
 
   return <ResearchPanel title="Economic calendar">
-    <p className="economic-muted">US Eastern calendar dates · Start inclusive, end exclusive · Up to 366 days</p>
+    <p className="economic-muted">US Eastern calendar dates · Start inclusive, end exclusive · Up to 366 days. Released events with unknown schedule and release dates use their published date.</p>
     <div className="economic-filters">
       <DateFields prefix="Calendar" zone="ET" start={query.start_date} end={query.end_date} onChange={changeFilter} />
       <label>Event type<select value={query.event_type ?? ''} onChange={e => changeFilter({ event_type: (e.target.value || undefined) as EventType | undefined })}>
@@ -36,7 +36,11 @@ export function EconomicCalendar({ sources, selected, onSelect, revision }: {
             <thead><tr><th>Event</th><th>Scheduled</th><th>Released</th><th>Status</th><th>Provider</th></tr></thead>
             <tbody>{page.items.map(event => <tr key={event.version_id} data-selected={selected?.event_id === event.event_id && selected.provenance.provider_code === event.provenance.provider_code}>
               <td><button className="economic-link-button" aria-pressed={selected?.event_id === event.event_id && selected.provenance.provider_code === event.provenance.provider_code} onClick={() => onSelect(event)}>{event.title}</button>
-                <small>{label(event.event_type)} · {event.reference_period ?? MISSING}</small></td>
+                <small>{label(event.event_type)} · {event.reference_period ?? MISSING}</small>
+                {event.status === 'released' && event.scheduled.precision === 'unknown' &&
+                  event.released.precision === 'unknown' && event.provenance.published.precision !== 'unknown' &&
+                  <small>Published {formatEconomicTimestamp(event.provenance.published)}</small>}
+              </td>
               <td>{formatEconomicTimestamp(event.scheduled)}</td><td>{formatEconomicTimestamp(event.released)}</td>
               <td><span className="economic-badge" data-status={event.status}>{label(event.status)}</span></td><td>{event.provenance.provider_code}</td>
             </tr>)}</tbody>

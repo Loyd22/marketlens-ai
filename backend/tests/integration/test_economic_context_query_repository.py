@@ -181,6 +181,8 @@ def add_event_version(
     scheduled_at: datetime | None = None,
     scheduled_date: date | None = None,
     released_at: datetime | None = None,
+    published_at: datetime | None = None,
+    published_date: date | None = None,
     retrieved_at: datetime = NOW,
     status: str = "scheduled",
 ) -> EconomicEventVersion:
@@ -193,6 +195,12 @@ def add_event_version(
 
     elif scheduled_date is not None:
         scheduled_precision = "date_only"
+
+    published_precision = "unknown"
+    if published_at is not None:
+        published_precision = "second"
+    elif published_date is not None:
+        published_precision = "date_only"
 
     version = EconomicEventVersion(
         event_id=event.id,
@@ -211,6 +219,9 @@ def add_event_version(
         released_precision=("second" if released_at is not None else "unknown"),
         publisher="Test Publisher",
         source_url="https://example.com/event",
+        published_at=published_at,
+        published_date=published_date,
+        published_precision=published_precision,
         retrieved_at=retrieved_at,
         content_hash="a" * 64,
     )
@@ -578,6 +589,102 @@ def test_release_date_used_when_schedule_unknown(
     )
 
     assert [item.id for item in result.items] == [version.id]
+
+
+@pytest.mark.parametrize(
+    ("published_at", "published_date"),
+    [
+        (datetime(2026, 3, 9, 3, 59, tzinfo=UTC), None),
+        (None, date(2026, 3, 8)),
+    ],
+)
+def test_released_event_visible_using_publication_date(
+    db_session,
+    query_context,
+    published_at,
+    published_date,
+) -> None:
+    """Nasasama ang latest released event gamit ang publication evidence."""
+    event = add_event(db_session, key="query-publication-fallback")
+    add_event_version(
+        db_session,
+        query_context,
+        event,
+        version_key="scheduled",
+        scheduled_date=date(2026, 3, 8),
+        retrieved_at=NOW - timedelta(days=1),
+    )
+    released = add_event_version(
+        db_session,
+        query_context,
+        event,
+        version_key="released",
+        status="released",
+        published_at=published_at,
+        published_date=published_date,
+    )
+    scheduled = add_event(db_session, key="query-unconfirmed-publication")
+    add_event_version(
+        db_session,
+        query_context,
+        scheduled,
+        version_key="unknown-schedule",
+        published_at=published_at,
+        published_date=published_date,
+    )
+
+    repository = EconomicContextQueryRepository(db_session)
+    result = repository.list_events(
+        start_date=date(2026, 3, 8),
+        end_date=date(2026, 3, 9),
+        provider_code="query_provider_a",
+    )
+    next_day = repository.list_events(
+        start_date=date(2026, 3, 9),
+        end_date=date(2026, 3, 10),
+        provider_code="query_provider_a",
+    )
+
+    assert [item.id for item in result.items] == [released.id]
+    assert next_day.items == ()
+    assert released.scheduled_precision == "unknown"
+    assert released.released_precision == "unknown"
+    assert released.published_at == published_at
+    assert released.published_date == published_date
+
+
+def test_known_event_dates_take_precedence_over_publication(
+    db_session,
+    query_context,
+) -> None:
+    """Hindi pinapalitan ng publication date ang known schedule o release."""
+    scheduled = add_event(db_session, key="query-known-schedule")
+    add_event_version(
+        db_session,
+        query_context,
+        scheduled,
+        version_key="scheduled",
+        scheduled_date=date(2026, 3, 7),
+        status="released",
+        published_date=date(2026, 3, 8),
+    )
+    released = add_event(db_session, key="query-known-release")
+    add_event_version(
+        db_session,
+        query_context,
+        released,
+        version_key="released",
+        released_at=datetime(2026, 3, 7, 12, tzinfo=UTC),
+        status="released",
+        published_date=date(2026, 3, 8),
+    )
+    repository = EconomicContextQueryRepository(db_session)
+    result = repository.list_events(
+        start_date=date(2026, 3, 8),
+        end_date=date(2026, 3, 9),
+        provider_code="query_provider_a",
+    )
+    assert result.items == ()
 
 
 def test_event_pagination(

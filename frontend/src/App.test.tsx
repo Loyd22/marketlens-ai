@@ -22,6 +22,23 @@ function mockApi(url: string) {
 }
 
 describe('MarketLens workspace', () => {
+  it('displays publication evidence separately when schedule and release are unknown', async () => {
+    const event = {
+      ...EVENT,
+      scheduled: { at: null, date: null, precision: 'unknown' },
+      released: { at: null, date: null, precision: 'unknown' },
+    }
+    vi.stubGlobal('fetch', vi.fn(async (url: string) =>
+      new URL(url).pathname.endsWith('/events') ? json(page([event])) : mockApi(url)
+    ))
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Research' }))
+    const calendar = screen.getByRole('region', { name: 'Economic calendar' })
+    await within(calendar).findByRole('button', { name: EVENT.title })
+    expect(within(calendar).getByText('Published 2026-12-30 12:00:00 UTC')).toBeInTheDocument()
+    expect(within(calendar).getAllByText('Not available (unknown precision)')).toHaveLength(2)
+  })
+
   it('opens research from Markets, displays provider history, observations, revisions and safe news', async () => {
     vi.stubGlobal('fetch', vi.fn(async url => mockApi(url)))
     render(<App />)

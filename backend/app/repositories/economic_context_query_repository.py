@@ -260,21 +260,37 @@ class EconomicContextQueryRepository:
         # Piliin muna ang latest version bago mag-filter.
         statement = self._latest_event_statement()
 
-        # Gamitin ang release time kung walang known schedule.
+        # Unahin ang schedule, saka ang release. Para sa released event na
+        # parehong unknown, gamitin ang publication evidence sa date filter.
+        # Hindi binabago ang stored scheduled o released timestamp.
         event_timestamp = case(
             (
-                EconomicEventVersion.scheduled_precision == "unknown",
+                EconomicEventVersion.scheduled_precision != "unknown",
+                EconomicEventVersion.scheduled_at,
+            ),
+            (
+                EconomicEventVersion.released_precision != "unknown",
                 EconomicEventVersion.released_at,
             ),
-            else_=EconomicEventVersion.scheduled_at,
+            (
+                EconomicEventVersion.status == EconomicEventStatus.RELEASED.value,
+                EconomicEventVersion.published_at,
+            ),
         )
 
         event_date = case(
             (
-                EconomicEventVersion.scheduled_precision == "unknown",
+                EconomicEventVersion.scheduled_precision != "unknown",
+                EconomicEventVersion.scheduled_date,
+            ),
+            (
+                EconomicEventVersion.released_precision != "unknown",
                 EconomicEventVersion.released_date,
             ),
-            else_=EconomicEventVersion.scheduled_date,
+            (
+                EconomicEventVersion.status == EconomicEventStatus.RELEASED.value,
+                EconomicEventVersion.published_date,
+            ),
         )
 
         calendar_day = self._calendar_date(
