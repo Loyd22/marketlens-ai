@@ -5,13 +5,15 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from threading import Barrier
+from threading import Barrier, Event, current_thread
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.economic_context.contracts import (
@@ -36,6 +38,14 @@ from app.economic_context.contracts import (
 )
 from app.economic_context.exceptions import (
     EconomicRefreshOwnershipError,
+)
+from app.economic_context.provider_contracts import (
+    EconomicProviderBatch,
+    EconomicProviderCapability,
+    ProviderCoverage,
+)
+from app.economic_context.provider_registry import (
+    EconomicProviderRegistry,
 )
 from app.models.economic_context import (
     EconomicEvent,
@@ -63,6 +73,12 @@ from app.repositories.economic_refresh_unit_repository import (
 from app.services.economic_import_persistence_service import (
     EconomicExecutionContext,
     EconomicImportPersistenceService,
+)
+from app.services.economic_ingestion_execution_service import (
+    EconomicIngestionExecutionService,
+)
+from app.services.economic_ingestion_worker import (
+    EconomicIngestionWorker,
 )
 
 START = datetime(2026, 2, 1, tzinfo=UTC)
@@ -690,3 +706,270 @@ class TestEconomicRecoveryConcurrency:
             )
 
             assert count == 1
+
+
+def make_worker_dependencies(
+    engine: Engine,
+):
+    """Gumawa ng independent sessions at fake economic provider."""
+
+    factory = sessionmaker(
+        bind=engine,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+    provider = Mock()
+
+    provider.code = "test_concurrency_provider"
+
+    provider.capabilities = frozenset(
+        {
+            EconomicProviderCapability.NEWS,
+        }
+    )
+
+    def fetch(request):
+        """Magbalik ng valid synthetic provider batch."""
+
+        return EconomicProviderBatch(
+            provider_code=provider.code,
+            request=request,
+            coverage=ProviderCoverage.COMPLETE,
+        )
+
+    provider.fetch.side_effect = fetch
+
+    registry = EconomicProviderRegistry([provider])
+
+    service = EconomicIngestionExecutionService(
+        factory,
+        registry,
+        heartbeat_interval_seconds=0.05,
+    )
+
+    worker = EconomicIngestionWorker(
+        factory,
+        service,
+    )
+
+    return factory, provider, service, worker
+
+
+def test_worker_remains_idle_without_work(
+    isolated_engine,
+):
+    """Walang real provider call kung walang queued operation."""
+
+    _, provider, _, worker = make_worker_dependencies(isolated_engine)
+
+    result = worker.run_once()
+
+    assert result is None
+
+    provider.fetch.assert_not_called()
+
+
+def test_economic_heartbeat_renews_during_fetch(
+    isolated_engine,
+    monkeypatch,
+):
+    """Dapat mag-renew ang heartbeat habang active ang fetch."""
+
+    operation_id = seed_operation(isolated_engine)
+
+    factory, provider, service, _ = make_worker_dependencies(isolated_engine)
+
+    heartbeat_renewed = Event()
+
+    original_renew = EconomicRefreshOperationRepository.renew_lease
+
+    def tracked_renew(
+        repository,
+        **kwargs,
+    ):
+        """I-record ang renewal mula sa heartbeat thread."""
+
+        result = original_renew(
+            repository,
+            **kwargs,
+        )
+
+        if current_thread().name == "economic-lease-heartbeat":
+            heartbeat_renewed.set()
+
+        return result
+
+    monkeypatch.setattr(
+        EconomicRefreshOperationRepository,
+        "renew_lease",
+        tracked_renew,
+    )
+
+    def slow_fetch(request):
+        """Hintayin ang independent heartbeat bago magbalik."""
+
+        assert heartbeat_renewed.wait(timeout=5)
+
+        return EconomicProviderBatch(
+            provider_code=provider.code,
+            request=request,
+            coverage=ProviderCoverage.COMPLETE,
+        )
+
+    provider.fetch.side_effect = slow_fetch
+
+    result = service.execute_next(
+        worker_id="heartbeat-test-worker",
+        lease_seconds=120,
+    )
+
+    assert result is not None
+    assert result.status == "completed"
+    assert heartbeat_renewed.is_set()
+
+    with factory() as session:
+        operation = EconomicRefreshOperationRepository(session).get_by_id(operation_id)
+
+        assert operation.status == "completed"
+        assert operation.lease_token is None
+
+
+def test_heartbeat_failure_prevents_finalization(
+    isolated_engine,
+    monkeypatch,
+):
+    """Bawal mag-finalize kapag nabigo ang heartbeat."""
+
+    operation_id = seed_operation(isolated_engine)
+
+    factory, provider, service, _ = make_worker_dependencies(isolated_engine)
+
+    heartbeat_failed = Event()
+
+    original_renew = EconomicRefreshOperationRepository.renew_lease
+
+    def failing_renew(
+        repository,
+        **kwargs,
+    ):
+        """I-simulate ang database failure sa heartbeat."""
+
+        if current_thread().name == "economic-lease-heartbeat":
+            heartbeat_failed.set()
+
+            raise SQLAlchemyError("Synthetic heartbeat database failure.")
+
+        return original_renew(
+            repository,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(
+        EconomicRefreshOperationRepository,
+        "renew_lease",
+        failing_renew,
+    )
+
+    def fetch(request):
+        """Magbalik ng batch pagkatapos mabigo ang heartbeat."""
+
+        assert heartbeat_failed.wait(timeout=5)
+
+        return EconomicProviderBatch(
+            provider_code=provider.code,
+            request=request,
+            coverage=ProviderCoverage.COMPLETE,
+        )
+
+    provider.fetch.side_effect = fetch
+
+    with pytest.raises(EconomicRefreshOwnershipError):
+        service.execute_next(
+            worker_id="failed-heartbeat-worker",
+            lease_seconds=120,
+        )
+
+    with factory() as session:
+        repository = EconomicRefreshUnitRepository(session)
+
+        unit = repository.list_units(operation_id)[0]
+
+        attempt = repository.list_attempts(unit.id)[0]
+
+        assert unit.status == "running"
+        assert attempt.status == "running"
+        assert attempt.inserted_count == 0
+        assert attempt.failure_code is None
+
+
+def test_worker_recovers_and_resumes_abandoned_operation(
+    isolated_engine,
+):
+    """Dapat ma-recover at ma-resume ang abandoned attempt."""
+
+    operation_id = seed_operation(isolated_engine)
+
+    context = claim_and_start(
+        isolated_engine,
+        worker_id="crashed-economic-worker",
+    )
+
+    factory, provider, _, worker = make_worker_dependencies(isolated_engine)
+
+    # I-simulate ang worker crash nang walang aktuwal na paghihintay.
+    with factory.begin() as session:
+        operation = EconomicRefreshOperationRepository(session).get_by_id(operation_id)
+
+        database_now = session.scalar(select(func.clock_timestamp()))
+
+        operation.lease_expires_at = database_now - timedelta(seconds=1)
+
+    # Recovery must schedule a retry rather than run immediately.
+    result = worker.run_once()
+
+    assert result is None
+
+    provider.fetch.assert_not_called()
+
+    with factory.begin() as session:
+        repository = EconomicRefreshUnitRepository(session)
+
+        unit = repository.get_unit(context.unit_id)
+
+        attempt = repository.get_attempt(context.attempt_id)
+
+        assert unit.status == "retry_wait"
+        assert unit.next_retry_at is not None
+
+        assert attempt.status == "failed"
+
+        assert attempt.failure_code == "worker_lease_expired"
+
+        # Gawing eligible ang retry nang hindi naghihintay ng 30s.
+        database_now = session.scalar(select(func.clock_timestamp()))
+
+        unit.next_retry_at = database_now - timedelta(seconds=1)
+
+    result = worker.run_once()
+
+    assert result is not None
+    assert result.operation_id == operation_id
+    assert result.status == "completed"
+
+    assert provider.fetch.call_count == 1
+
+    with factory() as session:
+        repository = EconomicRefreshUnitRepository(session)
+
+        attempts = repository.list_attempts(context.unit_id)
+
+        assert len(attempts) == 2
+
+        assert attempts[0].status == "failed"
+
+        assert attempts[0].failure_code == "worker_lease_expired"
+
+        assert attempts[1].status == "completed"
+
+        assert attempts[1].attempt_number == 2

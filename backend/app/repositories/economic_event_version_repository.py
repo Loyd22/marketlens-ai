@@ -1,6 +1,6 @@
 """Persistence repository for economic event versions."""
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -171,3 +171,22 @@ class EconomicEventVersionRepository:
             )
 
         return existing, False
+
+    def has_other_version(
+        self,
+        *,
+        event_id: int,
+        source_id: int,
+        excluded_version_id: int,
+    ) -> bool:
+        """Alamin kung may ibang stored version ang event at source."""
+
+        statement = select(
+            exists().where(
+                EconomicEventVersion.event_id == event_id,
+                EconomicEventVersion.source_id == source_id,
+                EconomicEventVersion.id != excluded_version_id,
+            )
+        )
+
+        return bool(self.session.scalar(statement))

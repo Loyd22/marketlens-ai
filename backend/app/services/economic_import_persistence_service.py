@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.economic_context.contracts import (
@@ -24,6 +25,7 @@ from app.models.economic_context import (
     EconomicEventVersion,
     EconomicNewsArticle,
     EconomicObservationVersion,
+    EconomicSource,
 )
 from app.models.economic_refresh import (
     EconomicImportAttempt,
@@ -57,6 +59,23 @@ class EconomicExecutionContext:
     worker_id: str
     lease_token: UUID
     execution_token: UUID
+
+
+EconomicRecordOutcome = Literal[
+    "inserted",
+    "duplicate",
+    "revision",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class EconomicImportOutcome:
+    """Naglalaman ng final classified result ng import attempt."""
+
+    counts: ImportOutcomeCounts
+    status: Literal["completed", "partial", "failed"]
+    failure_code: str | None = None
+    error_message: str | None = None
 
 
 class FencedEconomicWriter:
@@ -163,15 +182,174 @@ class FencedEconomicWriter:
                 article=article,
             )
 
+    def append_event_classified(
+        self,
+        event: EconomicEventContract,
+        *,
+        version_key: str,
+    ) -> EconomicRecordOutcome:
+        """I-save at i-classify ang economic event version."""
+
+        version, created = self.append_event(
+            event,
+            version_key=version_key,
+        )
+
+        if not created:
+            return "duplicate"
+
+        has_other_version = self._event_versions.has_other_version(
+            event_id=version.event_id,
+            source_id=version.source_id,
+            excluded_version_id=version.id,
+        )
+
+        if has_other_version:
+            return "revision"
+
+        return "inserted"
+
+    def append_observation_classified(
+        self,
+        observation: EconomicObservationContract,
+        *,
+        version_key: str,
+    ) -> EconomicRecordOutcome:
+        """I-save at i-classify ang economic observation version."""
+
+        version, created = self.append_observation(
+            observation,
+            version_key=version_key,
+        )
+
+        if not created:
+            return "duplicate"
+
+        has_other_version = self._observations.has_other_version(
+            observation_id=version.observation_id,
+            excluded_version_id=version.id,
+        )
+
+        if has_other_version:
+            return "revision"
+
+        return "inserted"
+
+    def append_news_classified(
+        self,
+        article: EconomicNewsArticleContract,
+        *,
+        article_key: str,
+    ) -> EconomicRecordOutcome:
+        """I-save at i-classify ang economic news article."""
+
+        _, created = self.append_news(
+            article,
+            article_key=article_key,
+        )
+
+        if not created:
+            return "duplicate"
+
+        return "inserted"
+
 
 class EconomicImportPersistenceService:
-    """Pinagsasama ang ownership at transactional data persistence."""
+    """Pinagsasama ang fenced persistence at attempt finalization."""
 
-    def __init__(self, session: Session) -> None:
-        """Tanggapin ang session ng application transaction."""
+    def __init__(
+        self,
+        session: Session,
+    ) -> None:
+        """Ihanda ang session at refresh unit repository."""
 
         self.session = session
         self.units = EconomicRefreshUnitRepository(session)
+
+    def persist_outcome_and_finish(
+        self,
+        *,
+        context: EconomicExecutionContext,
+        write_records: Callable[
+            [
+                FencedEconomicWriter,
+                EconomicRefreshUnit,
+                str,
+            ],
+            EconomicImportOutcome,
+        ],
+    ) -> tuple[
+        EconomicRefreshUnit,
+        EconomicImportAttempt,
+    ]:
+        """I-save ang records at actual outcome sa protected scope."""
+
+        with self.session.begin_nested():
+            unit, _ = self.units.require_running_attempt(
+                operation_id=context.operation_id,
+                unit_id=context.unit_id,
+                attempt_id=context.attempt_id,
+                worker_id=context.worker_id,
+                lease_token=context.lease_token,
+                execution_token=context.execution_token,
+            )
+
+            # I-lock ang source habang isinasagawa ang persistence.
+            source = self.session.scalar(
+                select(EconomicSource)
+                .where(EconomicSource.id == unit.source_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+
+            if source is None or not source.is_active:
+                raise InvalidEconomicContractError(
+                    "Economic source is no longer active."
+                )
+
+            writer = FencedEconomicWriter(
+                self.session,
+                source_id=unit.source_id,
+                attempt_id=context.attempt_id,
+            )
+
+            try:
+                outcome = write_records(
+                    writer,
+                    unit,
+                    source.code,
+                )
+
+            finally:
+                writer.close()
+
+            if not isinstance(
+                outcome,
+                EconomicImportOutcome,
+            ):
+                raise InvalidEconomicContractError("Invalid economic import outcome.")
+
+            if not isinstance(
+                outcome.counts,
+                ImportOutcomeCounts,
+            ):
+                raise InvalidEconomicContractError(
+                    "Persistence callback must return valid import outcome counters."
+                )
+
+            # I-check muli ang ownership bago ang finalization.
+            return self.units.finish_attempt(
+                operation_id=context.operation_id,
+                unit_id=context.unit_id,
+                attempt_id=context.attempt_id,
+                worker_id=context.worker_id,
+                lease_token=context.lease_token,
+                execution_token=context.execution_token,
+                status=outcome.status,
+                counts=outcome.counts,
+                failure_code=outcome.failure_code,
+                error_message=outcome.error_message,
+            )
 
     def persist_and_finish(
         self,
@@ -191,7 +369,7 @@ class EconomicImportPersistenceService:
         EconomicRefreshUnit,
         EconomicImportAttempt,
     ]:
-        """I-save at tapusin ang attempt sa iisang protected scope."""
+        """Panatilihin ang existing persistence interface."""
 
         if status not in {
             "completed",
@@ -201,51 +379,23 @@ class EconomicImportPersistenceService:
                 "Persistence requires a completed or partial outcome."
             )
 
-        # Ang caller ang may hawak ng outer database transaction.
-        with self.session.begin_nested():
-            unit, _ = self.units.require_running_attempt(
-                operation_id=context.operation_id,
-                unit_id=context.unit_id,
-                attempt_id=context.attempt_id,
-                worker_id=context.worker_id,
-                lease_token=context.lease_token,
-                execution_token=context.execution_token,
-            )
+        def write_outcome(
+            writer: FencedEconomicWriter,
+            unit: EconomicRefreshUnit,
+            source_code: str,
+        ) -> EconomicImportOutcome:
+            """I-convert ang existing callback sa standardized outcome."""
 
-            writer = FencedEconomicWriter(
-                self.session,
-                source_id=unit.source_id,
-                attempt_id=context.attempt_id,
-            )
+            counts = write_records(writer)
 
-            try:
-                # Local validated records lamang, walang network call.
-                counts = write_records(writer)
-
-            finally:
-                # Hindi na maaaring gamitin ang writer sa labas.
-                writer.close()
-
-            if not isinstance(
-                counts,
-                ImportOutcomeCounts,
-            ):
-                raise InvalidEconomicContractError(
-                    "Persistence callback must return valid import outcome counters."
-                )
-
-            # I-validate muli ang ownership sa finalization.
-            result = self.units.finish_attempt(
-                operation_id=context.operation_id,
-                unit_id=context.unit_id,
-                attempt_id=context.attempt_id,
-                worker_id=context.worker_id,
-                lease_token=context.lease_token,
-                execution_token=context.execution_token,
-                status=status,
+            return EconomicImportOutcome(
                 counts=counts,
+                status=status,
                 failure_code=failure_code,
                 error_message=error_message,
             )
 
-            return result
+        return self.persist_outcome_and_finish(
+            context=context,
+            write_records=write_outcome,
+        )

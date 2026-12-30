@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -319,3 +319,20 @@ class EconomicObservationRepository:
             )
 
         return existing, False
+
+    def has_other_version(
+        self,
+        *,
+        observation_id: int,
+        excluded_version_id: int,
+    ) -> bool:
+        """Alamin kung may ibang stored version ang observation."""
+
+        statement = select(
+            exists().where(
+                EconomicObservationVersion.observation_id == observation_id,
+                EconomicObservationVersion.id != excluded_version_id,
+            )
+        )
+
+        return bool(self.session.scalar(statement))
